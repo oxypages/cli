@@ -1,0 +1,35 @@
+{
+  "name": "oxypages",
+  "version": "1.0.0",
+  "description": "Deploy websites and built apps to OxyPages from your terminal. No account needed to start.",
+  "type": "module",
+  "bin": {
+    "oxypages": "bin/oxypages.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "test": "node --test test/cli.test.js"
+  },
+  "keywords": [
+    "oxypages",
+    "deploy",
+    "hosting",
+    "static-site",
+    "vite",
+    "cli"
+  ],
+  "homepage": "https://oxypages.com/cli",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/oxypages/cli.git"
+  },
+  "license": "MIT"
+}
