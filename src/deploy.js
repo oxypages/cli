@@ -76,11 +76,58 @@ async function deployTemporary(zip, opts, ui) {
   return null;
 }
 
+/**
+ * An existing project by id or subdomain, from the account's project list.
+ * Null when it isn't there or the list can't be read - the app deploy below
+ * then answers with its own "not found".
+ */
+async function findProject(project, token) {
+  try {
+    const { sites } = await api("/v1/sites", { token });
+    return (sites ?? []).find((s) => s.id === project || s.subdomain === project) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * HTML PROJECTS (2026-11-26). /webapps/deploy only takes app projects, so
+ * --project pointing at an uploaded-HTML project (made in the dashboard or by
+ * the MCP create_site) failed with "Project not found". Those go through the
+ * REST API's ZIP upload instead: POST /v1/sites/:id/deployments, a full
+ * replace, the same as deploy_site.
+ */
+async function deployToHtmlProject(root, zip, token, site, link, opts, ui) {
+  const form = new FormData();
+  form.append("zip", new Blob([zip], { type: "application/zip" }), "site.zip");
+  let res;
+  try {
+    res = await api(`/v1/sites/${encodeURIComponent(site.id)}/deployments`, { method: "POST", token, form });
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) throw new Error("Your sign-in is no longer valid (the key was revoked or expired). Run  oxypages login  again.");
+    throw e;
+  }
+  const url = res.url || site.url;
+  if (!link || link.projectId !== site.id) writeLink(root, { projectId: site.id, subdomain: site.subdomain, name: site.name, url });
+  if (opts.json) return { temporary: false, url, project: { id: site.id, subdomain: site.subdomain, name: site.name }, deployment_number: res.deployment_number, created: false, warnings: res.warnings ?? [] };
+  for (const w of res.warnings ?? []) ui.warn(w);
+  ui.ok(`Deployed to ${ui.bold(url)}${res.deployment_number ? ui.dim(`  (deployment #${res.deployment_number})`) : ""}`);
+  return null;
+}
+
 async function deployToAccount(root, zip, token, opts, ui) {
   const link = opts.project ? null : readLink(root);
   const project = opts.project || link?.projectId || null;
   const pkg = readPackageJson(root);
   const name = opts.name || (typeof pkg?.name === "string" ? pkg.name.replace(/^@[^/]+\//, "") : null) || basename(root);
+
+  if (project) {
+    const site = await findProject(project, token);
+    if (site && site.kind !== "app") {
+      if (site.git) throw new Error(`${site.name} deploys from GitHub: push to its branch instead.`);
+      return deployToHtmlProject(root, zip, token, site, link, opts, ui);
+    }
+  }
 
   let res;
   try {

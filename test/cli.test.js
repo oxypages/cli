@@ -98,3 +98,32 @@ test("prepare: a failing build stops the deploy", () => {
   mkdirSync(join(proj, "node_modules"));
   assert.throws(() => prepare(proj, { build: true, quiet: true }, () => {}), /failed \(exit code 3\)/);
 });
+
+test("--project on an uploaded-HTML project deploys through /v1/sites/:id/deployments (zip field)", async () => {
+  const { deploy } = await import("../src/deploy.js");
+  const root = tmp();
+  put(root, "index.html", "<h1>report</h1>");
+  put(root, "shots/1.png", "png");
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || "GET", body: init.body });
+    if (String(url).endsWith("/v1/sites")) {
+      return new Response(JSON.stringify({ ok: true, sites: [{ id: "site-1", subdomain: "cylasbeatrice", name: "Wedding Fun Report", kind: "static", git: false, url: "https://cylasbeatrice.myoxypages.com" }] }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true, deployment_number: 1, url: "https://cylasbeatrice.myoxypages.com" }), { status: 200 });
+  };
+  const ui = { log() {}, step() {}, ok() {}, warn() {}, bold: (s) => s, dim: (s) => s };
+  try {
+    const out = await deploy({ dir: root, project: "cylasbeatrice", token: "oxy_test", build: false, json: true }, ui);
+    assert.equal(out.url, "https://cylasbeatrice.myoxypages.com");
+    assert.equal(out.deployment_number, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const post = calls.find((c) => c.method === "POST");
+  assert.ok(post.url.endsWith("/v1/sites/site-1/deployments"), post.url);
+  assert.ok(post.body instanceof FormData && post.body.get("zip") instanceof Blob);
+  assert.ok(!calls.some((c) => c.url.includes("/webapps/deploy")));
+  assert.equal(JSON.parse(readFileSync(join(root, ".oxypages", "project.json"), "utf8")).projectId, "site-1");
+});
