@@ -20,7 +20,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
+      # No registry-url above on purpose: it writes an .npmrc with a dummy
+      # NODE_AUTH_TOKEN, and npm then sends that token instead of using OIDC
+      # (first run 2026-12-01 failed with a 404 that way).
       # Trusted Publishing needs npm 11.5.1 or later.
       - run: npm install -g npm@latest
       - name: Tag matches package.json
