@@ -5,6 +5,7 @@ import { currentToken, readLink, writeLink } from "./config.js";
 import { listFiles, prepare, readPackageJson } from "./project.js";
 import { makeZip } from "./zip.js";
 import { deployChanged } from "./changed.js";
+import { findProjectConfig, readBuildFromConfig, withConfigFile } from "./project-config.js";
 
 // No-account caps: the api's APP_DROP_MAX_TOTAL_BYTES / APP_DROP_MAX_FILES.
 // Checked here only to fail fast; the API checks again.
@@ -34,10 +35,17 @@ export async function deploy(opts, ui) {
   if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`${opts.dir} is not a folder.`);
 
   const token = opts.temporary ? null : currentToken(opts.token);
-  const prepared = prepare(root, { build: opts.build !== false, buildCommand: opts.buildCommand, output: opts.output, install: opts.install, quiet: !!opts.json }, ui.log);
+  // oxypages.json / vercel.json / netlify.toml: its build command and output
+  // folder unless the flags say otherwise; the file travels with the upload.
+  const config = findProjectConfig(root);
+  const fromConfig = readBuildFromConfig(config);
+  if (config && (fromConfig.buildCommand || fromConfig.output) && !opts.buildCommand && !opts.output) ui.step(`Using build settings from ${config.name}`);
+  const buildCommand = opts.buildCommand || fromConfig.buildCommand;
+  const preferredOutput = fromConfig.output && fromConfig.output !== "." ? fromConfig.output : undefined;
+  const prepared = prepare(root, { build: opts.build !== false, buildCommand, output: opts.output, preferredOutput, install: opts.install, quiet: !!opts.json }, ui.log);
   if (prepared.framework) ui.step(`Detected ${prepared.framework.name}`);
 
-  const files = listFiles(prepared.dir, { isProjectRoot: prepared.dir === root });
+  const files = withConfigFile(listFiles(prepared.dir, { isProjectRoot: prepared.dir === root }), config, prepared.dir === root);
   if (files.length === 0) throw new Error(`There is nothing to deploy in ${prepared.label}.`);
   if (!files.some((f) => /\.html?$/i.test(f.rel))) throw new Error(`${prepared.label === "." ? "This folder" : prepared.label} has no HTML page to serve.`);
   const total = files.reduce((s, f) => s + f.size, 0);
