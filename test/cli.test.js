@@ -99,7 +99,7 @@ test("prepare: a failing build stops the deploy", () => {
   assert.throws(() => prepare(proj, { build: true, quiet: true }, () => {}), /failed \(exit code 3\)/);
 });
 
-test("--project on an uploaded-HTML project deploys through /v1/sites/:id/deployments (zip field)", async () => {
+test("--project on an uploaded-HTML project, older API without the changed-files route: ZIP to /v1/sites/:id/deployments", async () => {
   const { deploy } = await import("../src/deploy.js");
   const root = tmp();
   put(root, "index.html", "<h1>report</h1>");
@@ -111,6 +111,7 @@ test("--project on an uploaded-HTML project deploys through /v1/sites/:id/deploy
     if (String(url).endsWith("/v1/sites")) {
       return new Response(JSON.stringify({ ok: true, sites: [{ id: "site-1", subdomain: "cylasbeatrice", name: "Wedding Fun Report", kind: "static", git: false, url: "https://cylasbeatrice.myoxypages.com" }] }), { status: 200 });
     }
+    if (String(url).endsWith("/webapps/deploy/manifest")) return new Response("404 Not Found", { status: 404 });
     return new Response(JSON.stringify({ ok: true, deployment_number: 1, url: "https://cylasbeatrice.myoxypages.com" }), { status: 200 });
   };
   const ui = { log() {}, step() {}, ok() {}, warn() {}, bold: (s) => s, dim: (s) => s };
@@ -121,9 +122,113 @@ test("--project on an uploaded-HTML project deploys through /v1/sites/:id/deploy
   } finally {
     globalThis.fetch = realFetch;
   }
-  const post = calls.find((c) => c.method === "POST");
+  const post = calls.filter((c) => c.method === "POST").at(-1);
   assert.ok(post.url.endsWith("/v1/sites/site-1/deployments"), post.url);
   assert.ok(post.body instanceof FormData && post.body.get("zip") instanceof Blob);
-  assert.ok(!calls.some((c) => c.url.includes("/webapps/deploy")));
+  assert.ok(!calls.some((c) => c.url.endsWith("/webapps/deploy")));
+  assert.equal(JSON.parse(readFileSync(join(root, ".oxypages", "project.json"), "utf8")).projectId, "site-1");
+});
+
+// ---- changed-files deploys (2026-12-09) ----------------------------------------
+import { deployChanged, manifestEntries, routeMissing } from "../src/changed.js";
+import { ApiError } from "../src/api.js";
+import { canDeployChanged } from "../src/deploy.js";
+
+const quietUi = { step() {}, log() {}, ok() {}, warn() {}, bold: (s) => s, dim: (s) => s };
+
+test("manifest entries carry path, size and the file's sha256", () => {
+  const root = tmp();
+  put(root, "index.html", "<h1>hi</h1>");
+  const [e] = manifestEntries(listFiles(root));
+  assert.equal(e.path, "index.html");
+  assert.equal(e.size, 11);
+  assert.match(e.sha256, /^[0-9a-f]{64}$/);
+});
+
+test("only the files the server asks for are uploaded, then the deployment is finalized", async () => {
+  const root = tmp();
+  put(root, "index.html", "<h1>v2</h1>");
+  put(root, "assets/app.js", "console.log(1)");
+  put(root, "assets/logo.png", "png");
+  const calls = [];
+  const puts = [];
+  const api = async (path, { body }) => {
+    calls.push({ path, body });
+    if (path === "/webapps/deploy/manifest") {
+      return { ok: true, deployment_id: "d1", deduped: 2, created: true, project: { id: "p1", name: "site", subdomain: "site" }, upload: [{ path: "index.html", method: "PUT", url: "https://r2/put/index", headers: { "Content-Type": "text/html; charset=utf-8" } }] };
+    }
+    return { ok: true, url: "https://site.myoxypages.com", deployment_number: 3, warnings: [] };
+  };
+  const fetchImpl = async (url, init) => {
+    puts.push({ url, init });
+    return { ok: true, status: 200 };
+  };
+  const res = await deployChanged({ files: listFiles(root), token: "oxy_x", project: null, name: "site", spa: true }, quietUi, { api, fetch: fetchImpl });
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].url, "https://r2/put/index");
+  assert.equal(puts[0].init.headers["Content-Type"], "text/html; charset=utf-8");
+  assert.equal(String(puts[0].init.body), "<h1>v2</h1>");
+  assert.equal(calls[0].body.files.length, 3);
+  assert.equal(calls[0].body.name, "site");
+  assert.deepEqual(calls[1], { path: "/webapps/deploy/finalize", body: { project: "p1", deployment_id: "d1", spa: true } });
+  assert.equal(res.url, "https://site.myoxypages.com");
+  assert.equal(res.created, true);
+  assert.equal(res.uploaded, 1);
+  assert.equal(res.deduped, 2);
+});
+
+test("an API without the route (plain-text 404) means fall back to the ZIP upload", async () => {
+  const root = tmp();
+  put(root, "index.html");
+  const api = async () => {
+    throw new ApiError("404 Not Found", 404, null, null);
+  };
+  assert.equal(await deployChanged({ files: listFiles(root), token: "t" }, quietUi, { api, fetch: async () => ({ ok: true }) }), null);
+  assert.equal(routeMissing(new ApiError("Project not found.", 404, null, { ok: false, error: "Project not found." })), false);
+});
+
+test("a refusal from the API is not swallowed", async () => {
+  const root = tmp();
+  put(root, "index.html");
+  const api = async () => {
+    throw new ApiError("too big", 413, null, { ok: false, error: "too big" });
+  };
+  await assert.rejects(deployChanged({ files: listFiles(root), token: "t" }, quietUi, { api }), /too big/);
+});
+
+test("changed-files deploys need index.html at the top and no custom root", () => {
+  assert.equal(canDeployChanged([{ rel: "index.html" }], {}), true);
+  assert.equal(canDeployChanged([{ rel: "about.html" }], {}), false);
+  assert.equal(canDeployChanged([{ rel: "index.html" }], { root: "about.html" }), false);
+});
+
+test("--project on an existing project: changed-files manifest, PUTs, finalize, link written", async () => {
+  const { deploy } = await import("../src/deploy.js");
+  const root = tmp();
+  put(root, "index.html", "<h1>report</h1>");
+  put(root, "shots/1.png", "png");
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    calls.push({ url: u, method: init.method || "GET", body: init.body });
+    if (u.endsWith("/v1/sites")) return new Response(JSON.stringify({ ok: true, sites: [{ id: "site-1", subdomain: "cylasbeatrice", name: "Report", kind: "static", git: false }] }), { status: 200 });
+    if (u.endsWith("/webapps/deploy/manifest")) {
+      const body = JSON.parse(init.body);
+      assert.equal(body.project, "site-1");
+      return new Response(JSON.stringify({ ok: true, deployment_id: "d9", deduped: 1, created: false, project: { id: "site-1", name: "Report", subdomain: "cylasbeatrice" }, upload: [{ path: "index.html", method: "PUT", url: "https://r2.example/put", headers: { "Content-Type": "text/html; charset=utf-8" } }] }), { status: 200 });
+    }
+    if (u === "https://r2.example/put") return new Response("", { status: 200 });
+    if (u.endsWith("/webapps/deploy/finalize")) return new Response(JSON.stringify({ ok: true, deployment_number: 4, url: "https://cylasbeatrice.myoxypages.com", warnings: [] }), { status: 200 });
+    return new Response("unexpected", { status: 500 });
+  };
+  try {
+    const out = await deploy({ dir: root, project: "cylasbeatrice", token: "oxy_test", build: false, json: true }, quietUi);
+    assert.equal(out.deployment_number, 4);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(calls.filter((c) => c.url === "https://r2.example/put").length, 1);
+  assert.ok(!calls.some((c) => c.url.endsWith("/v1/sites/site-1/deployments")));
   assert.equal(JSON.parse(readFileSync(join(root, ".oxypages", "project.json"), "utf8")).projectId, "site-1");
 });
