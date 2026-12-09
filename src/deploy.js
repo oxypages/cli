@@ -1,4 +1,4 @@
-import { basename, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { existsSync, statSync } from "node:fs";
 import { api, ApiError, zipForm } from "./api.js";
 import { currentToken, readLink, writeLink } from "./config.js";
@@ -6,6 +6,7 @@ import { listFiles, prepare, readPackageJson } from "./project.js";
 import { makeZip } from "./zip.js";
 import { deployChanged } from "./changed.js";
 import { findProjectConfig, readBuildFromConfig, withConfigFile } from "./project-config.js";
+import { prebuiltOutput } from "./build.js";
 
 // No-account caps: the api's APP_DROP_MAX_TOTAL_BYTES / APP_DROP_MAX_FILES.
 // Checked here only to fail fast; the API checks again.
@@ -27,7 +28,7 @@ function minutesUntil(iso) {
 }
 
 /**
- * opts: { dir, temporary, name, project, build, buildCommand, output, root, token, install, json }
+ * opts: { dir, temporary, name, project, build, prebuilt, buildCommand, output, root, token, install, json }
  * ui:   { log, step, ok, warn, bold, dim }
  */
 export async function deploy(opts, ui) {
@@ -39,10 +40,18 @@ export async function deploy(opts, ui) {
   // folder unless the flags say otherwise; the file travels with the upload.
   const config = findProjectConfig(root);
   const fromConfig = readBuildFromConfig(config);
-  if (config && (fromConfig.buildCommand || fromConfig.output) && !opts.buildCommand && !opts.output) ui.step(`Using build settings from ${config.name}`);
-  const buildCommand = opts.buildCommand || fromConfig.buildCommand;
-  const preferredOutput = fromConfig.output && fromConfig.output !== "." ? fromConfig.output : undefined;
-  const prepared = prepare(root, { build: opts.build !== false, buildCommand, output: opts.output, preferredOutput, install: opts.install, quiet: !!opts.json }, ui.log);
+  let prepared;
+  if (opts.prebuilt) {
+    // --prebuilt (vercel deploy --prebuilt): never build; upload what  oxypages build  produced.
+    const pre = prebuiltOutput(root, opts);
+    if (pre.warning) ui.warn(pre.warning);
+    prepared = { dir: join(root, pre.output), label: pre.output, framework: pre.framework, built: true };
+  } else {
+    if (config && (fromConfig.buildCommand || fromConfig.output) && !opts.buildCommand && !opts.output) ui.step(`Using build settings from ${config.name}`);
+    const buildCommand = opts.buildCommand || fromConfig.buildCommand;
+    const preferredOutput = fromConfig.output && fromConfig.output !== "." ? fromConfig.output : undefined;
+    prepared = prepare(root, { build: opts.build !== false, buildCommand, output: opts.output, preferredOutput, install: opts.install, quiet: !!opts.json }, ui.log);
+  }
   if (prepared.framework) ui.step(`Detected ${prepared.framework.name}`);
 
   const files = withConfigFile(listFiles(prepared.dir, { isProjectRoot: prepared.dir === root }), config, prepared.dir === root);

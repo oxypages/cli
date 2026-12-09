@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { api, VERSION } from "../src/api.js";
 import { clearToken, currentToken, readLink, removeLink } from "../src/config.js";
 import { deploy } from "../src/deploy.js";
+import { buildProject } from "../src/build.js";
 import { loginWithBrowser, loginWithToken, openBrowser } from "../src/login.js";
 
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -27,6 +28,8 @@ const HELP = `${bold("oxypages")} ${dim(`v${VERSION}`)}  Deploy websites and bui
 
 ${bold("Usage")}
   oxypages [deploy] [folder]   Build (if it has a build script) and deploy. Default: this folder.
+  oxypages build [folder]      Build on this computer only, using oxypages.json / vercel.json / netlify.toml
+  oxypages --prebuilt          Deploy the output of the last  oxypages build  without building again
   oxypages login               Sign in or create a free account in your browser
   oxypages logout              Forget the sign-in on this computer
   oxypages projects            List your projects
@@ -38,6 +41,7 @@ ${bold("Deploy options")}
   --name <name>        Name for a new project (default: package.json name or the folder name)
   --project <id|sub>   Deploy to this project instead of the linked one
   --no-build           Don't run the build; upload what's already there
+  --prebuilt           Upload the last  oxypages build  output (or --output) and never build
   --build-command <c>  Run this instead of "npm run build"
   --output <folder>    The build's output folder, if it isn't found automatically
   --root <file.html>   The page to serve at / when there's no index.html
@@ -53,6 +57,9 @@ ${bold("With an account")} (oxypages login)
   every deploy after that updates the same project.
   Want builds on every push instead? Connect the repo with GitHub:
   https://app.oxypages.com/new
+  A project connected to GitHub takes these deploys too: with
+  "git": { "deploymentEnabled": false } in oxypages.json, pushes build nothing
+  and you release with  oxypages build  +  oxypages --prebuilt.
 
 Docs: https://oxypages.com/cli`;
 
@@ -64,7 +71,7 @@ function fail(msg, json) {
 
 async function main() {
   const argv = process.argv.slice(2);
-  const commands = new Set(["deploy", "login", "logout", "projects", "ls", "open", "unlink", "help"]);
+  const commands = new Set(["deploy", "build", "login", "logout", "projects", "ls", "open", "unlink", "help"]);
   const cmd = argv[0] && commands.has(argv[0]) ? argv.shift() : "deploy";
 
   let parsed;
@@ -77,6 +84,7 @@ async function main() {
         name: { type: "string" },
         project: { type: "string" },
         "no-build": { type: "boolean" },
+        prebuilt: { type: "boolean" },
         "build-command": { type: "string" },
         output: { type: "string" },
         root: { type: "string" },
@@ -105,6 +113,7 @@ async function main() {
             name: o.name,
             project: o.project,
             build: !o["no-build"],
+            prebuilt: !!o.prebuilt,
             install: !o["no-install"],
             buildCommand: o["build-command"],
             output: o.output,
@@ -115,6 +124,18 @@ async function main() {
           o.json ? { ...ui, log: (s) => console.error(s ?? ""), step: () => {}, ok: () => {}, warn: () => {} } : ui,
         );
         if (o.json && result) console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+        return;
+      }
+      case "build": {
+        const built = buildProject(
+          resolve(positionals[0] || "."),
+          { buildCommand: o["build-command"], output: o.output, install: !o["no-install"], quiet: !!o.json },
+          o.json ? (s) => console.error(s ?? "") : ui.log,
+        );
+        if (o.json) return console.log(JSON.stringify({ ok: true, ...built }, null, 2));
+        if (built.configName) ui.step(`Build settings from ${built.configName}`);
+        ui.ok(`Built. Output: ${ui.bold(built.output + "/")}${built.framework ? ui.dim(`  (${built.framework})`) : ""}`);
+        ui.log(ui.dim("Deploy it without building again:  oxypages --prebuilt"));
         return;
       }
       case "login": {

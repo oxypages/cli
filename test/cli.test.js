@@ -255,3 +255,59 @@ test("project config: build settings from each file, precedence, and the file ri
   assert.equal(withConfigFile(files, cfg, true), files, "the root itself is the output: already listed");
   assert.equal(withConfigFile([...files, { rel: "oxypages.json", abs: "/x/o", size: 1 }], cfg, false).length, 2, "the output's own config wins");
 });
+
+test("oxypages build records the output; --prebuilt uses it and never builds", async () => {
+  const { buildProject, prebuiltOutput, readBuildMarker } = await import("../src/build.js");
+  const root = tmp();
+  put(root, "package.json", JSON.stringify({ name: "x", scripts: { build: "node build.mjs" }, devDependencies: { astro: "5" } }));
+  put(root, "build.mjs", `import {mkdirSync,writeFileSync} from "node:fs"; mkdirSync("site",{recursive:true}); writeFileSync("site/index.html","<h1>v1</h1>");`);
+  put(root, "oxypages.json", JSON.stringify({ build: { command: "node build.mjs", outputDirectory: "site" }, git: { deploymentEnabled: false } }));
+  mkdirSync(join(root, "node_modules"), { recursive: true });
+  const logs = [];
+  const built = buildProject(root, { install: false, quiet: true }, (s) => logs.push(s));
+  assert.equal(built.output, "site");
+  assert.equal(built.configName, "oxypages.json");
+  assert.equal(readBuildMarker(root).output, "site");
+  assert.ok(logs.some((l) => l.includes("node build.mjs")));
+  // --prebuilt: the recorded folder, no warning while the config is unchanged.
+  const pre = prebuiltOutput(root, {});
+  assert.equal(pre.output, "site");
+  assert.equal(pre.warning, undefined);
+  // The config changed since the build: a warning, still the recorded folder.
+  put(root, "oxypages.json", JSON.stringify({ build: { command: "node build.mjs", outputDirectory: "site" }, spa: true }));
+  assert.match(prebuiltOutput(root, {}).warning, /changed since/);
+  // --output wins; a missing folder is a clear error.
+  put(root, "other/index.html", "<p>o</p>");
+  assert.equal(prebuiltOutput(root, { output: "other" }).output, "other");
+  assert.throws(() => prebuiltOutput(root, { output: "nope" }), /does not exist/);
+});
+
+test("--prebuilt with no build output says to run oxypages build", async () => {
+  const { prebuiltOutput } = await import("../src/build.js");
+  const root = tmp();
+  put(root, "package.json", JSON.stringify({ name: "y", scripts: { build: "vite build" } }));
+  assert.throws(() => prebuiltOutput(root, {}), /oxypages build/);
+  // The config's output folder counts when it exists (built by CI, say).
+  put(root, "vercel.json", JSON.stringify({ outputDirectory: "dist" }));
+  put(root, "dist/index.html", "<h1>ci</h1>");
+  assert.equal(prebuiltOutput(root, {}).output, "dist");
+});
+
+test("deploy --prebuilt uploads the recorded output and runs no build", async () => {
+  const { deploy } = await import("../src/deploy.js");
+  const root = tmp();
+  put(root, "package.json", JSON.stringify({ name: "z", scripts: { build: "exit 7" } }));
+  put(root, ".oxypages/output.json", JSON.stringify({ output: "dist", framework: null, configFile: null, configSha: null }));
+  put(root, "dist/index.html", "<h1>prebuilt</h1>");
+  const seen = [];
+  const quiet = { log: () => {}, step: (s) => seen.push(s), ok: () => {}, warn: () => {}, bold: (s) => s, dim: (s) => s };
+  // No token: the temporary path zips the prebuilt folder; a build would have failed with exit 7.
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, url: "https://unclaimed-x.myoxypages.com", claim_url: "https://app.oxypages.com/claim/x", expires_at: new Date(Date.now() + 1800e3).toISOString() }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    await deploy({ dir: root, temporary: true, prebuilt: true, json: true }, quiet);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  assert.ok(seen.some((s) => s.includes("dist/")), seen.join(" | "));
+});

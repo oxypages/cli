@@ -25,11 +25,27 @@ The link lives in `.oxypages/project.json` (added to `.gitignore`). Every deploy
 
 Want OxyPages to build on every push instead? Connect the repository with GitHub: https://app.oxypages.com/new/import
 
+## Build here, deploy the build (like `vercel build` + `vercel deploy --prebuilt`)
+
+```sh
+npx oxypages build        # runs the build with oxypages.json / vercel.json / netlify.toml settings
+npx oxypages --prebuilt   # uploads that output (only new or changed files) without building again
+```
+
+`oxypages build` records where the output went in `.oxypages/output.json`; `--prebuilt` deploys exactly that folder (or `--output <folder>`), and stops with a clear message if there is no build output yet. This works on projects connected to GitHub too. To keep the repository connected but stop pushes from building, put this in `oxypages.json` (or `vercel.json`):
+
+```json
+{ "git": { "deploymentEnabled": false } }
+```
+
+or per branch: `{ "git": { "deploymentEnabled": { "main": false, "feature/*": true } } }`. The file is read from the pushed commit and wins over the dashboard's Auto Deploy switch.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `oxypages [deploy] [folder]` | Build (if needed) and deploy. Default: this folder |
+| `oxypages build [folder]` | Build on this computer only and record the output folder |
 | `oxypages login` | Sign in in your browser (`--token oxy_...` to paste a key) |
 | `oxypages logout` | Forget the sign-in on this computer |
 | `oxypages projects` | List your projects |
@@ -44,6 +60,7 @@ Want OxyPages to build on every push instead? Connect the repository with GitHub
 | `--name <name>` | Name for a new project |
 | `--project <id or subdomain>` | Deploy to this project instead of the linked one |
 | `--no-build` | Skip the build; upload what's there |
+| `--prebuilt` | Upload the last `oxypages build` output (or `--output`); never build |
 | `--build-command <cmd>` | Run this instead of `npm run build` |
 | `--output <folder>` | The build output folder, if it isn't found automatically |
 | `--root <file.html>` | The page served at `/` when there's no `index.html` |
