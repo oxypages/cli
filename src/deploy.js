@@ -4,13 +4,19 @@ import { api, ApiError, zipForm } from "./api.js";
 import { currentToken, readLink, writeLink } from "./config.js";
 import { listFiles, prepare, readPackageJson } from "./project.js";
 import { makeZip } from "./zip.js";
+import { deployChanged } from "./changed.js";
 
 // No-account caps: the api's APP_DROP_MAX_TOTAL_BYTES / APP_DROP_MAX_FILES.
 // Checked here only to fail fast; the API checks again.
 const TEMP_MAX_BYTES = 25 * 1024 * 1024;
 const TEMP_MAX_FILES = 500;
-// Signed in: the api's FILE_LIMITS.zipUploadBytes. Plan caps are the server's call.
+// Signed in, ZIP fallback only: the api's FILE_LIMITS.zipUploadBytes. The
+// changed-files path (src/changed.js) has no client-side cap: plan limits are
+// the server's call.
 const KEYED_MAX_ZIP = 100 * 1024 * 1024;
+// Builds whose output is a single-page app (client-side routes): the first
+// production deploy of a new project switches SPA mode on, as a Git build does.
+const SPA_FRAMEWORKS = new Set(["Vite", "Create React App", "Angular"]);
 
 const mb = (n) => `${(n / (1024 * 1024)).toFixed(n < 1024 * 1024 ? 2 : 1)} MB`;
 
@@ -45,12 +51,36 @@ export async function deploy(opts, ui) {
     }
   }
 
-  ui.step(`Uploading ${prepared.label === "." ? "this folder" : `${prepared.label}/`} (${files.length} file${files.length === 1 ? "" : "s"}, ${mb(total)})`);
-  const zip = makeZip(files);
-  if (token && zip.length > KEYED_MAX_ZIP) throw new Error(`The upload is ${mb(zip.length)} zipped; the limit is ${mb(KEYED_MAX_ZIP)}.`);
+  ui.step(`Deploying ${prepared.label === "." ? "this folder" : `${prepared.label}/`} (${files.length} file${files.length === 1 ? "" : "s"}, ${mb(total)})`);
+  if (!token) return deployTemporary(makeZip(files), opts, ui);
+  const spa = !!prepared.framework && SPA_FRAMEWORKS.has(prepared.framework.name);
+  return deployToAccount(root, files, token, opts, ui, spa);
+}
 
-  if (!token) return deployTemporary(zip, opts, ui);
-  return deployToAccount(root, zip, token, opts, ui);
+/** The ZIP for the fallback paths, built only when one is needed. */
+function zipFor(files) {
+  const zip = makeZip(files);
+  if (zip.length > KEYED_MAX_ZIP) {
+    throw new Error(`The upload is ${mb(zip.length)} zipped; the limit for a ZIP upload is ${mb(KEYED_MAX_ZIP)}. Update the CLI (npx oxypages@latest), which uploads only new or changed files.`);
+  }
+  return zip;
+}
+
+/**
+ * The changed-files path works for any project with an index.html at the top
+ * of the folder. A custom --root page (served at /) still goes through the
+ * ZIP upload, which knows how to place it.
+ */
+export function canDeployChanged(files, opts) {
+  return files.some((f) => f.rel === "index.html") && (!opts.root || opts.root === "index.html");
+}
+
+function reportDeployed(res, opts, ui, name) {
+  if (opts.json) return { temporary: false, url: res.url, project: res.project, deployment_number: res.deployment_number, created: !!res.created, warnings: res.warnings ?? [] };
+  for (const w of res.warnings ?? []) ui.warn(w);
+  if (res.created) ui.step(`Created project ${ui.bold(res.project?.name ?? name)} and linked this folder to it`);
+  ui.ok(`Deployed to ${ui.bold(res.url)}${res.deployment_number ? ui.dim(`  (deployment #${res.deployment_number})`) : ""}`);
+  return null;
 }
 
 async function deployTemporary(zip, opts, ui) {
@@ -115,19 +145,43 @@ async function deployToHtmlProject(root, zip, token, site, link, opts, ui) {
   return null;
 }
 
-async function deployToAccount(root, zip, token, opts, ui) {
+async function deployToAccount(root, files, token, opts, ui, spa) {
   const link = opts.project ? null : readLink(root);
   const project = opts.project || link?.projectId || null;
   const pkg = readPackageJson(root);
   const name = opts.name || (typeof pkg?.name === "string" ? pkg.name.replace(/^@[^/]+\//, "") : null) || basename(root);
 
+  let site = null;
   if (project) {
-    const site = await findProject(project, token);
-    if (site && site.kind !== "app") {
-      if (site.git) throw new Error(`${site.name} deploys from GitHub: push to its branch instead.`);
-      return deployToHtmlProject(root, zip, token, site, link, opts, ui);
-    }
+    site = await findProject(project, token);
+    if (site?.git) throw new Error(`${site.name} deploys from GitHub: push to its branch instead.`);
   }
+
+  if (canDeployChanged(files, opts)) {
+    let res;
+    try {
+      res = await deployChanged({ files, token, project: site?.id ?? project, name, spa }, ui);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) throw new Error("Your sign-in is no longer valid (the key was revoked or expired). Run  oxypages login  again.");
+      // A project the key can see but does not own (a teammate's): the changed-files
+      // route is owner-only, the ZIP upload below takes it as before.
+      if (e instanceof ApiError && e.status === 404 && site) res = null;
+      else if (e instanceof ApiError && e.status === 404 && link && !opts.project) {
+        throw new Error(`The project this folder was linked to (${link.subdomain || link.projectId}) no longer exists. Run  oxypages unlink  and deploy again to create a new one.`);
+      } else if (e instanceof ApiError && e.code === "git_linked") throw new Error(`${e.message}\nThis project deploys from GitHub: push to its branch instead.`);
+      else throw e;
+    }
+    if (res) {
+      if (res.project && (!link || link.projectId !== res.project.id)) {
+        writeLink(root, { projectId: res.project.id, subdomain: res.project.subdomain, name: res.project.name, url: res.url });
+      }
+      return reportDeployed(res, opts, ui, name);
+    }
+    // An older API without the changed-files route: the ZIP upload below.
+  }
+
+  const zip = zipFor(files);
+  if (site && site.kind !== "app") return deployToHtmlProject(root, zip, token, site, link, opts, ui);
 
   let res;
   try {
@@ -145,9 +199,5 @@ async function deployToAccount(root, zip, token, opts, ui) {
   if (res.project && (!link || link.projectId !== res.project.id)) {
     writeLink(root, { projectId: res.project.id, subdomain: res.project.subdomain, name: res.project.name, url: res.url });
   }
-  if (opts.json) return { temporary: false, url: res.url, project: res.project, deployment_number: res.deployment_number, created: !!res.created, warnings: res.warnings ?? [] };
-  for (const w of res.warnings ?? []) ui.warn(w);
-  if (res.created) ui.step(`Created project ${ui.bold(res.project?.name ?? name)} and linked this folder to it`);
-  ui.ok(`Deployed to ${ui.bold(res.url)}${res.deployment_number ? ui.dim(`  (deployment #${res.deployment_number})`) : ""}`);
-  return null;
+  return reportDeployed(res, opts, ui, name);
 }

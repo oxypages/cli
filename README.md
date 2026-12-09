@@ -21,7 +21,7 @@ npx oxypages login   # opens your browser; sign in or create a free account
 npx oxypages         # first deploy creates a project and links this folder to it
 ```
 
-The link lives in `.oxypages/project.json` (added to `.gitignore`). Every deploy after the first updates the same project. In CI, set `OXYPAGES_TOKEN` to an API key from Profile → API Keys instead of signing in.
+The link lives in `.oxypages/project.json` (added to `.gitignore`). Every deploy after the first updates the same project. Only new or changed files are uploaded: files the project already has are reused on the server, so a redeploy of a large site sends just what changed. How much one deployment can upload, the largest file and the total storage depend on your plan: see https://oxypages.com/help/publishing/upload-limits In CI, set `OXYPAGES_TOKEN` to an API key from Profile → API Keys instead of signing in.
 
 Want OxyPages to build on every push instead? Connect the repository with GitHub: https://app.oxypages.com/new/import
 
