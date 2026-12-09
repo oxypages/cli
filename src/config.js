@@ -72,7 +72,11 @@ export function readLink(root) {
 
 export function writeLink(root, link) {
   writeJson(linkPath(root), link);
-  // Keep the link out of Git, like .vercel.
+  ignoreOxypagesDir(root);
+}
+
+/** Keep .oxypages/ (the link, the last build's output marker) out of Git, like .vercel. */
+export function ignoreOxypagesDir(root) {
   const gi = join(root, ".gitignore");
   if (existsSync(join(root, ".git")) || existsSync(gi)) {
     const cur = existsSync(gi) ? readFileSync(gi, "utf8") : "";
