@@ -232,3 +232,26 @@ test("--project on an existing project: changed-files manifest, PUTs, finalize, 
   assert.ok(!calls.some((c) => c.url.endsWith("/v1/sites/site-1/deployments")));
   assert.equal(JSON.parse(readFileSync(join(root, ".oxypages", "project.json"), "utf8")).projectId, "site-1");
 });
+
+// ---- project config file (oxypages.json / vercel.json / netlify.toml, 2026-12-09)
+import { buildFromConfig, findProjectConfig, withConfigFile } from "../src/project-config.js";
+
+test("project config: build settings from each file, precedence, and the file rides with the output", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  assert.deepEqual(buildFromConfig("oxypages.json", JSON.stringify({ build: { command: "vite build", outputDirectory: "./dist/" } })), { buildCommand: "vite build", output: "dist" });
+  assert.deepEqual(buildFromConfig("vercel.json", JSON.stringify({ buildCommand: "npm run build", outputDirectory: "../x" })), { buildCommand: "npm run build" });
+  assert.deepEqual(buildFromConfig("netlify.toml", '[build]\n  command = "hugo"\n  publish = "public" # out\n[[redirects]]\n  from = "/a"'), { buildCommand: "hugo", output: "public" });
+  assert.deepEqual(buildFromConfig("oxypages.json", "{ bad"), {});
+
+  const dir = mkdtempSync(join(tmpdir(), "oxy-cli-cfg-"));
+  writeFileSync(join(dir, "netlify.toml"), "[build]");
+  writeFileSync(join(dir, "vercel.json"), "{}");
+  const cfg = findProjectConfig(dir);
+  assert.equal(cfg.name, "vercel.json");
+  const files = [{ rel: "index.html", abs: "/x/index.html", size: 1 }];
+  assert.deepEqual(withConfigFile(files, cfg, false).map((f) => f.rel), ["index.html", "vercel.json"]);
+  assert.equal(withConfigFile(files, cfg, true), files, "the root itself is the output: already listed");
+  assert.equal(withConfigFile([...files, { rel: "oxypages.json", abs: "/x/o", size: 1 }], cfg, false).length, 2, "the output's own config wins");
+});

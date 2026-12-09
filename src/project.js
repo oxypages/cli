@@ -97,7 +97,8 @@ export function runCommand(command, cwd, log, quiet = false) {
 
 /**
  * Decide what folder to upload. Returns { dir, label, framework, built }.
- * opts: { build: boolean, buildCommand?: string, output?: string, install?: boolean, quiet?: boolean }
+ * opts: { build: boolean, buildCommand?: string, output?: string, preferredOutput?: string, install?: boolean, quiet?: boolean }
+ * preferredOutput: the output folder a project config file names, used after the build when it exists.
  */
 export function prepare(root, opts, log) {
   if (opts.output) {
@@ -125,7 +126,7 @@ export function prepare(root, opts, log) {
     return { dir: root, label: ".", framework, built: false };
   }
 
-  const out = findOutput(root, framework);
+  const out = opts.preferredOutput && existsSync(join(root, opts.preferredOutput)) ? opts.preferredOutput : findOutput(root, framework);
   if (!out) {
     if (framework?.name === "Next.js" && existsSync(join(root, ".next"))) {
       throw new Error(
