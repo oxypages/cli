@@ -1,6 +1,6 @@
 {
   "name": "oxypages",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Deploy websites and built apps to OxyPages from your terminal. No account needed to start.",
   "type": "module",
   "bin": {
