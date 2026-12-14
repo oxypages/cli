@@ -58,6 +58,29 @@ async function putWithRetry(u, abs, fetchImpl) {
   throw last;
 }
 
+const POLL_LIMIT_MS = 30 * 60_000;
+
+/** Asks for a pending finalize's result until it is there (or 30 minutes pass). */
+async function pollFinalize(api, first, ui, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  ui.step("Finishing the deployment (a large site takes a little longer)");
+  const started = Date.now();
+  let wait = first.poll_after_ms || 3000;
+  for (;;) {
+    await sleep(wait);
+    let r;
+    try {
+      r = await api("/webapps/deploy/finalize/status", { method: "POST", body: { poll_token: first.poll_token } });
+    } catch (e) {
+      // A network blip or a proxy error while asking: ask again; the server keeps working.
+      if (e instanceof ApiError && (e.status === 0 || e.status >= 500) && Date.now() - started < POLL_LIMIT_MS) continue;
+      throw e;
+    }
+    if (!r?.pending) return r;
+    if (Date.now() - started > POLL_LIMIT_MS) throw new Error("The deployment is still finishing after 30 minutes. Check the project's deployments in the dashboard.");
+    wait = r.poll_after_ms || wait;
+  }
+}
+
 /**
  * opts: { files, token, project, name, spa, environment }
  * deps: { api, fetch, hash } (tests)
@@ -91,7 +114,11 @@ export async function deployChanged(opts, ui, deps = {}) {
   let fin;
   for (let attempt = 1; ; attempt++) {
     try {
-      fin = await api("/webapps/deploy/finalize", { method: "POST", token: opts.token, body: { project: m.project.id, deployment_id: m.deployment_id, spa: !!opts.spa } });
+      // X-Oxy-Async: a big site can take longer to finish than a proxy keeps a
+      // request open (Cloudflare: 100 s), so the server may answer 202 with a
+      // poll_token and the CLI asks again until the deployment is live.
+      fin = await api("/webapps/deploy/finalize", { method: "POST", token: opts.token, headers: { "x-oxy-async": "1" }, body: { project: m.project.id, deployment_id: m.deployment_id, spa: !!opts.spa } });
+      if (fin?.pending && fin.poll_token) fin = await pollFinalize(api, fin, ui, deps.sleep);
       break;
     } catch (e) {
       // retry: true = transient on the server (storage hiccup); the deployment is still pending.

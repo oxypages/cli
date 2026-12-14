@@ -45,7 +45,7 @@ export async function deploy(opts, ui) {
     // --prebuilt (vercel deploy --prebuilt): never build; upload what  oxypages build  produced.
     const pre = prebuiltOutput(root, opts);
     if (pre.warning) ui.warn(pre.warning);
-    prepared = { dir: join(root, pre.output), label: pre.output, framework: pre.framework, built: true };
+    prepared = { dir: resolve(root, pre.output), label: pre.output, framework: pre.framework, built: true };
   } else {
     if (config && (fromConfig.buildCommand || fromConfig.output) && !opts.buildCommand && !opts.output) ui.step(`Using build settings from ${config.name}`);
     const buildCommand = opts.buildCommand || fromConfig.buildCommand;
