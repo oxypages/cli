@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 
 /**
@@ -102,7 +102,7 @@ export function runCommand(command, cwd, log, quiet = false) {
  */
 export function prepare(root, opts, log) {
   if (opts.output) {
-    const dir = join(root, opts.output);
+    const dir = resolve(root, opts.output);
     if (!existsSync(dir)) throw new Error(`The output folder ${opts.output} does not exist.`);
     return { dir, label: opts.output, framework: null, built: false };
   }

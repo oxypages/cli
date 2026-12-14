@@ -5,7 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { prepare } from "./project.js";
 import { findProjectConfig, readBuildFromConfig } from "./project-config.js";
 import { ignoreOxypagesDir } from "./config.js";
@@ -29,7 +29,7 @@ export function buildProject(root, opts, log) {
   const preferredOutput = fromConfig.output && fromConfig.output !== "." ? fromConfig.output : undefined;
   const prepared = prepare(root, { build: true, buildCommand, output: undefined, preferredOutput, install: opts.install, quiet: opts.quiet }, log);
   const output = opts.output || prepared.label;
-  if (opts.output && !existsSync(join(root, opts.output))) throw new Error(`The output folder ${opts.output} does not exist after the build.`);
+  if (opts.output && !existsSync(resolve(root, opts.output))) throw new Error(`The output folder ${opts.output} does not exist after the build.`);
   const marker = {
     output,
     framework: prepared.framework?.name ?? null,
@@ -60,7 +60,8 @@ export function readBuildMarker(root) {
  * { output, framework, warning? } or throws with what to do.
  */
 export function prebuiltOutput(root, opts) {
-  const check = (rel) => existsSync(join(root, rel)) && statSync(join(root, rel)).isDirectory();
+  // resolve, not join: an absolute --output (a build in another folder) stays absolute.
+  const check = (rel) => existsSync(resolve(root, rel)) && statSync(resolve(root, rel)).isDirectory();
   if (opts.output) {
     if (!check(opts.output)) throw new Error(`The output folder ${opts.output} does not exist. Run  oxypages build  first.`);
     return { output: opts.output, framework: null };

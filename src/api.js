@@ -16,8 +16,8 @@ export class ApiError extends Error {
 }
 
 /** fetch against the API; JSON in, JSON out; throws ApiError with the server's own message. */
-export async function api(path, { method = "GET", token, body, form } = {}) {
-  const headers = { "user-agent": UA, "x-oxy-agent": "oxypages-cli", accept: "application/json" };
+export async function api(path, { method = "GET", token, body, form, headers: extra } = {}) {
+  const headers = { "user-agent": UA, "x-oxy-agent": "oxypages-cli", accept: "application/json", ...(extra ?? {}) };
   if (token) headers.authorization = `Bearer ${token}`;
   let payload;
   if (form) payload = form;
