@@ -150,7 +150,7 @@ async function main() {
       case "logout": {
         clearToken();
         ui.ok("Signed out on this computer.");
-        ui.log(dim("The key still shows under Profile -> API Keys until you revoke it; signing in again replaces it."));
+        ui.log(dim("The key still shows under Account Settings -> API Keys until you revoke it; signing in again replaces it."));
         return;
       }
       case "projects":
