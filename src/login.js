@@ -10,7 +10,7 @@ import { api } from "./api.js";
  * The browser opens app.oxypages.com, the person signs in (or signs up) and
  * approves, and the token comes back to a one-shot server on 127.0.0.1.
  * The token is an ordinary API key, listed and revocable under
- * Profile -> API Keys as "OxyPages CLI". Logging in again replaces it.
+ * Account Settings -> API Keys as "OxyPages CLI". Logging in again replaces it.
  */
 
 // Registered once with the client, so later logins reuse the client and the
@@ -95,7 +95,7 @@ export async function loginWithBrowser({ log, noOpen = false }) {
       break;
     }
   }
-  if (!server) throw new Error(`Ports ${PORTS[0]}-${PORTS[PORTS.length - 1]} are all busy, so the browser sign-in can't call back. Use  oxypages login --token <key>  with a key from Profile -> API Keys.`);
+  if (!server) throw new Error(`Ports ${PORTS[0]}-${PORTS[PORTS.length - 1]} are all busy, so the browser sign-in can't call back. Use  oxypages login --token <key>  with a key from Account Settings -> API Keys.`);
 
   const redirectUri = redirectFor(port);
   const url = new URL(`${APP_URL}/oauth/authorize`);
