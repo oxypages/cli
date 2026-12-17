@@ -171,7 +171,11 @@ async function deployToAccount(root, files, token, opts, ui, spa) {
   let site = null;
   if (project) {
     site = await findProject(project, token);
-    if (site?.git) throw new Error(`${site.name} deploys from GitHub: push to its branch instead.`);
+    // A GitHub-connected project takes --prebuilt deploys (the server accepts direct
+    // deploys there since 2026-12-09, Vercel parity); a plain upload still points at the repo.
+    if (site?.git && !opts.prebuilt) {
+      throw new Error(`${site.name} deploys from GitHub: push to its branch, or deploy your own build with  oxypages build  then  oxypages --prebuilt.`);
+    }
   }
 
   if (canDeployChanged(files, opts)) {
