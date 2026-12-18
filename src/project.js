@@ -131,8 +131,8 @@ export function prepare(root, opts, log) {
     if (framework?.name === "Next.js" && existsSync(join(root, ".next"))) {
       throw new Error(
         "This Next.js app needs a server, so it has no static output to upload.\n" +
-          "Either add  output: \"export\"  to next.config and run this again, or create a free account,\n" +
-          "connect the repository with GitHub and OxyPages builds it on every push: https://app.oxypages.com/new",
+          "Run  oxypages  without --output / --build-command / --no-build and OxyPages builds it from the source,\n" +
+          "or add  output: \"export\"  to next.config for a static site.",
       );
     }
     throw new Error(
