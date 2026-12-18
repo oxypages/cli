@@ -264,7 +264,7 @@ test("oxypages build records the output; --prebuilt uses it and never builds", a
   put(root, "oxypages.json", JSON.stringify({ build: { command: "node build.mjs", outputDirectory: "site" }, git: { deploymentEnabled: false } }));
   mkdirSync(join(root, "node_modules"), { recursive: true });
   const logs = [];
-  const built = buildProject(root, { install: false, quiet: true }, (s) => logs.push(s));
+  const built = await buildProject(root, { install: false, quiet: true }, (s) => logs.push(s));
   assert.equal(built.output, "site");
   assert.equal(built.configName, "oxypages.json");
   assert.equal(readBuildMarker(root).output, "site");

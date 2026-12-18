@@ -9,6 +9,8 @@ import { findProjectConfig, readBuildFromConfig, withConfigFile } from "./projec
 import { prebuiltOutput } from "./build.js";
 import { isNextServerApp } from "./source.js";
 import { deploySource } from "./source-deploy.js";
+import { outputFiles, readBuildInfo } from "./ssr-build.js";
+import { deployPrebuiltSsr } from "./prebuilt-ssr.js";
 
 // No-account caps: the api's APP_DROP_MAX_TOTAL_BYTES / APP_DROP_MAX_FILES.
 // Checked here only to fail fast; the API checks again.
@@ -62,6 +64,8 @@ export async function deploy(opts, ui) {
     // --prebuilt (vercel deploy --prebuilt): never build; upload what  oxypages build  produced.
     const pre = prebuiltOutput(root, opts);
     if (pre.warning) ui.warn(pre.warning);
+    // A server-rendered build from  oxypages build  (src/ssr-build.js): its own intake.
+    if (pre.ssr && !opts.output) return deployServerBuild(root, resolve(root, pre.output), opts, ui);
     prepared = { dir: resolve(root, pre.output), label: pre.output, framework: pre.framework, built: true };
   } else {
     if (config && (fromConfig.buildCommand || fromConfig.output) && !opts.buildCommand && !opts.output) ui.step(`Using build settings from ${config.name}`);
@@ -231,6 +235,39 @@ async function deployToAccount(root, files, token, opts, ui, spa) {
     }
     if (e instanceof ApiError && e.code === "git_linked") {
       throw new Error(`${e.message}\nThis project deploys from GitHub: push to its branch instead.`);
+    }
+    throw e;
+  }
+  if (res.project && (!link || link.projectId !== res.project.id)) {
+    writeLink(root, { projectId: res.project.id, subdomain: res.project.subdomain, name: res.project.name, url: res.url });
+  }
+  return reportDeployed(res, opts, ui, name);
+}
+
+/**
+ * --prebuilt for a server-rendered Next.js build (2026-12-19): the whole output folder, server
+ * parts under .oxypages/ssr/ included, to the prebuilt intake with the build's toolchain record.
+ */
+async function deployServerBuild(root, dir, opts, ui) {
+  const token = opts.temporary ? null : currentToken(opts.token);
+  if (!token) throw new Error("A server-rendered app deploys to an account. Run  oxypages login  (free) and deploy again.");
+  const buildInfo = readBuildInfo(root);
+  if (!buildInfo) throw new Error("The last build's record (.oxypages/output/build-info.json) is missing. Run  oxypages build  again.");
+  const files = outputFiles(dir);
+  if (!files.some((f) => f.rel === ".oxypages/ssr/worker/meta.json")) throw new Error("The last build's output has no server code. Run  oxypages build  again.");
+  const link = opts.project ? null : readLink(root);
+  const project = opts.project || link?.projectId || null;
+  const pkg = readPackageJson(root);
+  const name = opts.name || (typeof pkg?.name === "string" ? pkg.name.replace(/^@[^/]+\//, "") : null) || basename(root);
+  const total = files.reduce((s, f) => s + f.size, 0);
+  ui.step(`Deploying the server-rendered build (${files.length} files, ${mb(total)}, toolchain ${buildInfo.toolchain})`);
+  let res;
+  try {
+    res = await deployPrebuiltSsr({ files, buildInfo, token, project, name }, ui);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) throw new Error("Your sign-in is no longer valid (the key was revoked or expired). Run  oxypages login  again.");
+    if (e instanceof ApiError && e.status === 404 && link && !opts.project) {
+      throw new Error(`The project this folder was linked to (${link.subdomain || link.projectId}) no longer exists. Run  oxypages unlink  and deploy again to create a new one.`);
     }
     throw e;
   }
