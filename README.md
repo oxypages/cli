@@ -42,6 +42,10 @@ or per branch: `{ "git": { "deploymentEnabled": { "main": false, "feature/*": tr
 
 ### Server-rendered Next.js
 
+**Simplest (like `vercel deploy`):** run `npx oxypages` in the app folder while signed in. The CLI uploads the source (it honours `.gitignore` and always leaves out `node_modules`, `.next`, `.open-next`, `.vercel`, `.git`, `.oxypages` and `.env*` files) and OxyPages builds it on its own machines, exactly like a Git push, then prints the live address. Variables come from the project's Environment Variables. It uses build minutes like any build, and shows as "Direct Upload" in the history.
+
+**Build on this computer instead (like `vercel build` + `vercel deploy --prebuilt`):**
+
 For a Next.js app that is not `output: "export"`, `oxypages build` runs the same build OxyPages runs for a Git push: the same pinned OpenNext and Wrangler versions, the same settings and the same checks (server code size, startup time). The output goes to `.oxypages/output/`. The first build downloads that toolchain once into `~/.cache/oxypages` (`OXYPAGES_CACHE_DIR` to move it). It never touches your `package.json` or `node_modules`. It needs macOS or Linux (WSL on Windows) and Node.js 20, 22 or 24.
 
 - **Variables:** the build reads the project's variable names from OxyPages, but OxyPages never sends their values to the CLI. Values come from this computer: the shell, then `.env.production.local`, `.env.local`, `.env.production`, `.env`. A missing `NEXT_PUBLIC_` value stops the build, because it would be baked into the pages. Any other missing value is a warning.
