@@ -30,6 +30,7 @@ ${bold("Usage")}
   oxypages [deploy] [folder]   Build (if it has a build script) and deploy. Default: this folder.
                                A Next.js app that needs a server is built on OxyPages from its source.
   oxypages build [folder]      Build on this computer only, using oxypages.json / vercel.json / netlify.toml
+                               (a Next.js app that needs a server builds with the OxyPages toolchain)
   oxypages --prebuilt          Deploy the output of the last  oxypages build  without building again
   oxypages login               Sign in or create a free account in your browser
   oxypages logout              Forget the sign-in on this computer
@@ -128,14 +129,17 @@ async function main() {
         return;
       }
       case "build": {
-        const built = buildProject(
+        const toStderr = (s) => console.error(s ?? "");
+        const built = await buildProject(
           resolve(positionals[0] || "."),
-          { buildCommand: o["build-command"], output: o.output, install: !o["no-install"], quiet: !!o.json },
-          o.json ? (s) => console.error(s ?? "") : ui.log,
+          { buildCommand: o["build-command"], output: o.output, install: !o["no-install"], quiet: !!o.json, token: currentToken(o.token) },
+          o.json ? toStderr : ui.log,
+          o.json ? toStderr : ui.step,
         );
         if (o.json) return console.log(JSON.stringify({ ok: true, ...built }, null, 2));
         if (built.configName) ui.step(`Build settings from ${built.configName}`);
-        ui.ok(`Built. Output: ${ui.bold(built.output + "/")}${built.framework ? ui.dim(`  (${built.framework})`) : ""}`);
+        const kind = built.ssr ? "server-rendered, " : built.rendering === "static" ? "static export, " : "";
+        ui.ok(`Built. Output: ${ui.bold(built.output + "/")}${built.framework ? ui.dim(`  (${kind}${built.framework})`) : ""}`);
         ui.log(ui.dim("Deploy it without building again:  oxypages --prebuilt"));
         return;
       }

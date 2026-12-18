@@ -40,6 +40,14 @@ npx oxypages --prebuilt   # uploads that output (only new or changed files) with
 
 or per branch: `{ "git": { "deploymentEnabled": { "main": false, "feature/*": true } } }`. The file is read from the pushed commit and wins over the dashboard's Auto Deploy switch.
 
+### Server-rendered Next.js
+
+For a Next.js app that is not `output: "export"`, `oxypages build` runs the same build OxyPages runs for a Git push: the same pinned OpenNext and Wrangler versions, the same settings and the same checks (server code size, startup time). The output goes to `.oxypages/output/`. The first build downloads that toolchain once into `~/.cache/oxypages` (`OXYPAGES_CACHE_DIR` to move it). It never touches your `package.json` or `node_modules`. It needs macOS or Linux (WSL on Windows) and Node.js 20, 22 or 24.
+
+- **Variables:** the build reads the project's variable names from OxyPages, but OxyPages never sends their values to the CLI. Values come from this computer: the shell, then `.env.production.local`, `.env.local`, `.env.production`, `.env`. A missing `NEXT_PUBLIC_` value stops the build, because it would be baked into the pages. Any other missing value is a warning.
+- **Deploy:** `npx oxypages --prebuilt` uploads the build (it needs `oxypages login`). OxyPages checks it like a build from its own machines, then publishes it. Nothing is built again, so no build minutes are used. It shows as "Prebuilt Upload" in the project's history, and it can be rolled back like any deployment.
+- **Versions:** each CLI release carries one build toolchain. When OxyPages moves to a newer one, a build made with an older CLI is refused with a message to run `npx oxypages@latest build` again.
+
 ## Commands
 
 | Command | What it does |

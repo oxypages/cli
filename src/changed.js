@@ -31,7 +31,7 @@ export function routeMissing(e) {
   return e instanceof ApiError && (e.status === 404 || e.status === 405) && (e.body == null || typeof e.body !== "object");
 }
 
-async function mapLimit(items, n, fn) {
+export async function mapLimit(items, n, fn) {
   let i = 0;
   const run = async () => {
     while (i < items.length) {
@@ -42,7 +42,7 @@ async function mapLimit(items, n, fn) {
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, run));
 }
 
-async function putWithRetry(u, abs, fetchImpl) {
+export async function putWithRetry(u, abs, fetchImpl) {
   let last;
   for (let attempt = 1; attempt <= PUT_ATTEMPTS; attempt++) {
     try {
@@ -61,7 +61,7 @@ async function putWithRetry(u, abs, fetchImpl) {
 const POLL_LIMIT_MS = 30 * 60_000;
 
 /** Asks for a pending finalize's result until it is there (or 30 minutes pass). */
-async function pollFinalize(api, first, ui, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
+export async function pollFinalize(api, first, ui, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
   ui.step("Finishing the deployment (a large site takes a little longer)");
   const started = Date.now();
   let wait = first.poll_after_ms || 3000;

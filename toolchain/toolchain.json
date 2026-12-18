@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "id": "tc1-ba4baf0603448c65",
+  "opennext": "1.21.1",
+  "wrangler": "4.174.0",
+  "files": [
+    "container/build.mjs",
+    "container/clone-retry.mjs",
+    "container/next-auto.mjs",
+    "container/next-export.mjs",
+    "container/next-ssr.mjs",
+    "container/node-version.mjs",
+    "container/oxy-cache/incremental-cache.mjs",
+    "container/oxy-cache/queue.mjs",
+    "container/oxy-cache/store.mjs",
+    "container/oxy-cache/tag-cache.mjs",
+    "container/oxy-ssr/.npmrc",
+    "container/oxy-ssr/package-lock.json",
+    "container/oxy-ssr/package.json",
+    "container/project-config.mjs",
+    "container/stable-build-id.mjs"
+  ]
+}

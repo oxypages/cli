@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { prepare } from "./project.js";
 import { findProjectConfig, readBuildFromConfig } from "./project-config.js";
 import { ignoreOxypagesDir } from "./config.js";
+import { buildWithToolchain, usesServerToolchain } from "./ssr-build.js";
 
 const MARKER = join(".oxypages", "output.json");
 
@@ -21,9 +22,28 @@ function configSha(cfg) {
   }
 }
 
-/** Runs the build with the config file's settings and records the output folder. */
-export function buildProject(root, opts, log) {
+/**
+ * Runs the build with the config file's settings and records the output folder.
+ * A Next.js app without output: "export" builds with the OxyPages toolchain instead
+ * (src/ssr-build.js, 2026-12-19): the same build the OxyPages build machine runs.
+ */
+export async function buildProject(root, opts, log, step = log) {
   const config = findProjectConfig(root);
+  if (!opts.output && usesServerToolchain(root)) {
+    const built = await buildWithToolchain(root, { buildCommand: opts.buildCommand, token: opts.token }, log, step);
+    const marker = {
+      output: built.output,
+      framework: built.framework,
+      ssr: built.ssr,
+      toolchain: built.buildInfo.toolchain,
+      configFile: config?.name ?? null,
+      configSha: configSha(config),
+      builtAt: built.buildInfo.built_at,
+    };
+    writeFileSync(join(root, MARKER), JSON.stringify(marker, null, 2) + "\n");
+    ignoreOxypagesDir(root);
+    return { ...marker, built: true, configName: config?.name ?? null, rendering: built.buildInfo.rendering };
+  }
   const fromConfig = readBuildFromConfig(config);
   const buildCommand = opts.buildCommand || fromConfig.buildCommand;
   const preferredOutput = fromConfig.output && fromConfig.output !== "." ? fromConfig.output : undefined;
@@ -75,7 +95,7 @@ export function prebuiltOutput(root, opts) {
       (cfg?.name ?? null) !== marker.configFile || now !== marker.configSha
         ? `${cfg?.name ?? "The project config file"} changed since the last  oxypages build  - run it again if that matters.`
         : undefined;
-    return { output: marker.output, framework: marker.framework ? { name: marker.framework } : null, warning };
+    return { output: marker.output, framework: marker.framework ? { name: marker.framework } : null, warning, ssr: marker.ssr === true };
   }
   const fromConfig = readBuildFromConfig(findProjectConfig(root));
   if (fromConfig.output && fromConfig.output !== "." && check(fromConfig.output)) return { output: fromConfig.output, framework: null };

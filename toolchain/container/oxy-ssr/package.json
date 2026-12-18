@@ -1,0 +1,9 @@
+{
+  "name": "oxy-ssr-toolchain",
+  "private": true,
+  "description": "Server-rendering toolchain baked into the build image at /opt/oxy-ssr (next-ssr.mjs, specs/NEXTJS-SSR-2026-12.md 2.2). Exact versions: an upgrade is a reviewed change to this file and its lockfile.",
+  "dependencies": {
+    "@opennextjs/cloudflare": "1.21.1",
+    "wrangler": "4.174.0"
+  }
+}
