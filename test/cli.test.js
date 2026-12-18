@@ -311,3 +311,161 @@ test("deploy --prebuilt uploads the recorded output and runs no build", async ()
   }
   assert.ok(seen.some((s) => s.includes("dist/")), seen.join(" | "));
 });
+
+// ---- direct deploy by source upload (2026-12-19) -------------------------------------
+
+const { gitignoreRule, hasStaticExport, ignoredBy, isNextServerApp, listSourceFiles, makeTar, packSource } = await import("../src/source.js");
+const { deploySource } = await import("../src/source-deploy.js");
+
+test("source: Next.js needs a server unless next.config says output: export", () => {
+  const root = tmp();
+  put(root, "package.json", JSON.stringify({ dependencies: { next: "16.5.2" } }));
+  assert.equal(isNextServerApp(root), true);
+  put(root, "next.config.mjs", "export default { output: 'export' };");
+  assert.equal(isNextServerApp(root), false);
+  put(root, "next.config.mjs", "// output: 'export'\nexport default { images: {} };");
+  assert.equal(isNextServerApp(root), true);
+  assert.equal(hasStaticExport('/* output: "export" */ module.exports = {}'), false);
+  assert.equal(hasStaticExport('const c = { output: "export" }'), true);
+  const vite = tmp();
+  put(vite, "package.json", JSON.stringify({ devDependencies: { vite: "7" } }));
+  assert.equal(isNextServerApp(vite), false);
+});
+
+test("source: .gitignore rules (anchored, any depth, dir-only, **, negation)", () => {
+  const rules = ["# c", "", "/out", "*.log", "build/", "docs/**/*.tmp", "!keep.log", "secret?.txt"].map((l) => gitignoreRule(l, "")).filter(Boolean);
+  assert.equal(ignoredBy(rules, "out", true), true);
+  assert.equal(ignoredBy(rules, "app/out", true), false);
+  assert.equal(ignoredBy(rules, "a/b/x.log", false), true);
+  assert.equal(ignoredBy(rules, "keep.log", false), false);
+  assert.equal(ignoredBy(rules, "build", true), true);
+  assert.equal(ignoredBy(rules, "build", false), false);
+  assert.equal(ignoredBy(rules, "docs/x.tmp", false), true);
+  assert.equal(ignoredBy(rules, "docs/a/b/x.tmp", false), true);
+  assert.equal(ignoredBy(rules, "secret1.txt", false), true);
+  const nested = gitignoreRule("/gen", "pkg");
+  assert.equal(ignoredBy([nested], "pkg/gen", true), true);
+  assert.equal(ignoredBy([nested], "gen", true), false);
+});
+
+test("source: what is packed - .gitignore honoured, node_modules/.next/.open-next/.vercel/.git/.env* always out", () => {
+  const root = tmp();
+  put(root, "package.json", "{}");
+  put(root, "app/page.tsx", "export default 1");
+  put(root, "public/logo.svg", "<svg/>");
+  put(root, ".gitignore", "coverage/\n*.log\n/out\n");
+  put(root, "app/.gitignore", "generated.ts\n");
+  put(root, "app/generated.ts", "x");
+  put(root, "coverage/index.html", "x");
+  put(root, "debug.log", "x");
+  put(root, "out/index.html", "x");
+  put(root, "node_modules/next/index.js", "x");
+  put(root, "app/node_modules/x.js", "x");
+  put(root, ".next/cache/x", "x");
+  put(root, ".open-next/worker.js", "x");
+  put(root, ".vercel/project.json", "x");
+  put(root, ".git/HEAD", "x");
+  put(root, ".oxypages/project.json", "x");
+  put(root, ".env", "SECRET=1");
+  put(root, ".env.local", "SECRET=1");
+  put(root, "app/.env.production", "SECRET=1");
+  put(root, ".DS_Store", "x");
+  put(root, ".eslintrc.json", "{}");
+  const rels = listSourceFiles(root).map((f) => f.rel);
+  assert.deepEqual(rels, [".eslintrc.json", ".gitignore", "app/.gitignore", "app/page.tsx", "package.json", "public/logo.svg"]);
+});
+
+test("source: the .tar.gz unpacks with the system tar to exactly the packed files (long paths too)", () => {
+  const root = tmp();
+  const long = `app/${"very-long-folder-name-".repeat(4)}/${"deep-".repeat(12)}/${"file-name-".repeat(12)}.tsx`;
+  put(root, "package.json", '{"name":"x"}');
+  put(root, "app/page.tsx", "export default function Page() { return 1 }");
+  put(root, long, "long one");
+  const p = packSource(root);
+  assert.equal(p.files, 3);
+  assert.equal(p.bytes, p.archive.length);
+  assert.match(p.sha256, /^[0-9a-f]{64}$/);
+  const dest = tmp();
+  const file = join(tmp(), "s.tgz");
+  writeFileSync(file, p.archive);
+  execFileSync("tar", ["-xzf", file, "-C", dest]);
+  assert.equal(readFileSync(join(dest, "app/page.tsx"), "utf8"), "export default function Page() { return 1 }");
+  assert.equal(readFileSync(join(dest, long), "utf8"), "long one");
+  assert.equal(readFileSync(join(dest, "package.json"), "utf8"), '{"name":"x"}');
+  // Deterministic: the same files make the same archive (so a redeploy of unchanged source is not uploaded again).
+  assert.equal(packSource(root).sha256, p.sha256);
+  assert.equal(makeTar([]).length, 1024);
+});
+
+function stubUi() {
+  const lines = [];
+  return { lines, log: (s = "") => lines.push(String(s)), step: (s) => lines.push(`· ${s}`), ok: (s) => lines.push(`✓ ${s}`), warn: (s) => lines.push(`! ${s}`), bold: (s) => s, dim: (s) => s };
+}
+
+test("deploySource: pack, upload, build, follow the log, report the live URL, link the folder", async () => {
+  const root = tmp();
+  put(root, "package.json", JSON.stringify({ name: "@acme/shop", dependencies: { next: "16.5.2" } }));
+  put(root, "app/page.tsx", "x");
+  const calls = [];
+  const project = { id: "11111111-1111-4111-8111-111111111111", name: "shop", subdomain: "shop-abc" };
+  let polls = 0;
+  const api = async (path, init = {}) => {
+    calls.push([init.method ?? "GET", path, init.body]);
+    if (path === "/webapps/source") return { ok: true, project, created: true, upload: { method: "PUT", url: "https://r2.test/put", headers: { "Content-Type": "application/gzip" } } };
+    if (path === "/webapps/source/build") return { ok: true, build_id: "b1", status: "queued", note: null, project, dashboard_url: "https://app.test/d" };
+    if (path.startsWith("/webapps/source/builds/b1")) {
+      polls++;
+      const done = polls >= 2;
+      return { ok: true, project: { productionUrl: "https://shop-abc.myoxypages.com" }, build: { status: done ? "ready" : "building", url: done ? "https://shop-abc.myoxypages.com" : null, isCurrent: done, deploymentNumber: 1 }, log: { state: "ok" } };
+    }
+    throw new Error(`unexpected ${path}`);
+  };
+  const puts = [];
+  const fetchStub = async (url, init) => {
+    puts.push({ url, init });
+    return { ok: true, status: 200 };
+  };
+  const logs = ["[oxypages] Build started\n", "[oxypages] Build started\n[oxypages] Deployed.\n"];
+  const ui = stubUi();
+  const r = await deploySource(root, { token: "oxy_t" }, ui, { api, fetch: fetchStub, sleep: async () => {}, logText: async () => logs.shift() ?? "" });
+  assert.equal(r, null);
+  const start = calls[0];
+  assert.equal(start[1], "/webapps/source");
+  assert.equal(start[2].name, "shop");
+  assert.equal(start[2].framework, "nextjs");
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].init.body.length, start[2].bytes);
+  assert.equal(calls[1][1], "/webapps/source/build");
+  assert.deepEqual(calls[1][2], { project: project.id, sha256: start[2].sha256, bytes: start[2].bytes, snapshot: { files: ["app", "package.json"], package_json: { name: "@acme/shop", dependencies: { next: "16.5.2" } }, configs: {} } });
+  assert.ok(ui.lines.some((l) => l.includes("[oxypages] Deployed.")));
+  assert.equal(ui.lines.filter((l) => l.includes("[oxypages] Build started")).length, 1, "each log line printed once");
+  assert.ok(ui.lines.some((l) => l.startsWith("✓ Deployed to https://shop-abc.myoxypages.com")));
+  assert.equal(JSON.parse(readFileSync(join(root, ".oxypages/project.json"), "utf8")).projectId, project.id);
+});
+
+test("deploySource: the server's refusal (plan limit) is relayed with its upgrade link; a failed build says why", async () => {
+  const root = tmp();
+  put(root, "package.json", JSON.stringify({ dependencies: { next: "16" } }));
+  const { ApiError } = await import("../src/api.js");
+  const refuse = async () => {
+    throw new ApiError("You've reached today's deploys on the Free plan.", 429, "deploy_limit", { upgrade_url: "https://app.test/billing" });
+  };
+  await assert.rejects(deploySource(root, { token: "t" }, stubUi(), { api: refuse }), /today's deploys on the Free plan\.\nUpgrade: https:\/\/app\.test\/billing/);
+
+  const project = { id: "11111111-1111-4111-8111-111111111111", name: "p", subdomain: "p" };
+  const api = async (path) => {
+    if (path === "/webapps/source") return { ok: true, project, created: false, upload: null };
+    if (path === "/webapps/source/build") return { ok: true, build_id: "b2", project, dashboard_url: "https://app.test/d" };
+    return { ok: true, build: { status: "error", reason: { title: "The build failed.", fix: "Check the log." } }, log: { state: "expired" } };
+  };
+  const ui = stubUi();
+  await assert.rejects(deploySource(root, { token: "t" }, ui, { api, fetch: async () => assert.fail("no upload when the server has it"), sleep: async () => {} }), /The build failed\.\nCheck the log\./);
+  assert.ok(ui.lines.some((l) => l.includes("already on OxyPages")));
+});
+
+test("deploy: a Next.js app that needs a server, without an account, is told to sign in (nothing is built here)", async () => {
+  const { deploy } = await import("../src/deploy.js");
+  const root = tmp();
+  put(root, "package.json", JSON.stringify({ scripts: { build: "exit 7" }, dependencies: { next: "16" } }));
+  await assert.rejects(deploy({ dir: root, temporary: true }, stubUi()), /builds it for you from its source[\s\S]*oxypages login/);
+});

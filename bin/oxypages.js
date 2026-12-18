@@ -28,6 +28,7 @@ const HELP = `${bold("oxypages")} ${dim(`v${VERSION}`)}  Deploy websites and bui
 
 ${bold("Usage")}
   oxypages [deploy] [folder]   Build (if it has a build script) and deploy. Default: this folder.
+                               A Next.js app that needs a server is built on OxyPages from its source.
   oxypages build [folder]      Build on this computer only, using oxypages.json / vercel.json / netlify.toml
   oxypages --prebuilt          Deploy the output of the last  oxypages build  without building again
   oxypages login               Sign in or create a free account in your browser

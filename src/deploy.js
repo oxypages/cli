@@ -7,6 +7,8 @@ import { makeZip } from "./zip.js";
 import { deployChanged } from "./changed.js";
 import { findProjectConfig, readBuildFromConfig, withConfigFile } from "./project-config.js";
 import { prebuiltOutput } from "./build.js";
+import { isNextServerApp } from "./source.js";
+import { deploySource } from "./source-deploy.js";
 
 // No-account caps: the api's APP_DROP_MAX_TOTAL_BYTES / APP_DROP_MAX_FILES.
 // Checked here only to fail fast; the API checks again.
@@ -40,6 +42,21 @@ export async function deploy(opts, ui) {
   // folder unless the flags say otherwise; the file travels with the upload.
   const config = findProjectConfig(root);
   const fromConfig = readBuildFromConfig(config);
+  // A Next.js app that needs a server (no output: "export"): OxyPages builds it from the
+  // source, like a GitHub push (src/source-deploy.js). Flags that ask for a local build or
+  // an existing output folder keep today's path.
+  const localChoice = opts.prebuilt || opts.output || opts.buildCommand || opts.build === false;
+  if (!localChoice && isNextServerApp(root)) {
+    ui.step("Detected Next.js (needs a server)");
+    if (!token) {
+      throw new Error(
+        "This Next.js app needs a server, so OxyPages builds it for you from its source. That needs a free account:\n" +
+          "run  oxypages login  and deploy again. Or add  output: \"export\"  to next.config for a static site that deploys without one.",
+      );
+    }
+    return deploySource(root, { name: opts.name, project: opts.project, token, json: opts.json }, ui);
+  }
+
   let prepared;
   if (opts.prebuilt) {
     // --prebuilt (vercel deploy --prebuilt): never build; upload what  oxypages build  produced.
