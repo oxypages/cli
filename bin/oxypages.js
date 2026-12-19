@@ -6,6 +6,7 @@ import { clearToken, currentToken, readLink, removeLink } from "../src/config.js
 import { deploy } from "../src/deploy.js";
 import { buildProject } from "../src/build.js";
 import { loginWithBrowser, loginWithToken, openBrowser } from "../src/login.js";
+import { deployFunctions, deployTargets, formatEntry, functionLogs, listFunctions, newFunction } from "../src/functions.js";
 
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
 const wrap = (code) => (s) => (color ? `\x1b[${code}m${s}\x1b[0m` : String(s));
@@ -37,6 +38,15 @@ ${bold("Usage")}
   oxypages projects            List your projects
   oxypages open                Open this folder's project in the browser
   oxypages unlink              Forget which project this folder deploys to
+
+${bold("Edge Functions")} (standalone functions at their own address, like Supabase Edge Functions)
+  oxypages functions new <name>       Write a starter in functions/<name>/index.js
+  oxypages functions deploy [name]    Deploy functions/<name>/index.js (created on its first deploy);
+                                      no name deploys every folder in functions/
+  oxypages functions list             Your Edge Functions and their addresses
+  oxypages functions logs <name>      Recent requests and console output (--level warn|error, --limit n)
+  One function is one JavaScript file of up to 1 MB, with no imports. Use --file <path> to deploy
+  another file. Secrets and connections are set on the function's page in the dashboard.
 
 ${bold("Deploy options")}
   --temporary          Deploy without an account even if you're signed in (expires unless claimed)
@@ -73,7 +83,7 @@ function fail(msg, json) {
 
 async function main() {
   const argv = process.argv.slice(2);
-  const commands = new Set(["deploy", "build", "login", "logout", "projects", "ls", "open", "unlink", "help"]);
+  const commands = new Set(["deploy", "build", "login", "logout", "projects", "ls", "open", "unlink", "help", "functions", "fn"]);
   const cmd = argv[0] && commands.has(argv[0]) ? argv.shift() : "deploy";
 
   let parsed;
@@ -94,6 +104,9 @@ async function main() {
         token: { type: "string" },
         "no-install": { type: "boolean" },
         "no-open": { type: "boolean" },
+        file: { type: "string" },
+        level: { type: "string" },
+        limit: { type: "string" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
       },
@@ -171,6 +184,11 @@ async function main() {
         }
         return;
       }
+      case "functions":
+      case "fn": {
+        await functionsCommand(positionals, o);
+        return;
+      }
       case "open": {
         const link = readLink(resolve(positionals[0] || "."));
         if (!link?.url && !link?.subdomain) fail("This folder isn't linked to a project yet. Deploy it first.");
@@ -188,6 +206,51 @@ async function main() {
   } catch (e) {
     fail(e?.message || String(e), o.json);
   }
+}
+
+async function functionsCommand(positionals, o) {
+  const [sub = "list", ...rest] = positionals;
+  const root = resolve(".");
+  if (sub === "new") {
+    const file = newFunction(root, rest[0]);
+    if (o.json) return console.log(JSON.stringify({ ok: true, file }, null, 2));
+    ui.ok(`Wrote ${bold(file)}`);
+    ui.log(dim(`Edit it, then deploy:  oxypages functions deploy ${rest[0]}`));
+    return;
+  }
+  const token = currentToken(o.token);
+  if (!token) fail("Edge Functions need an account. Run  oxypages login  first (or set OXYPAGES_TOKEN).", o.json);
+  if (sub === "deploy") {
+    const targets = deployTargets(root, rest[0], o.file);
+    const quiet = { ...ui, step: () => {}, ok: () => {}, log: (s) => console.error(s ?? "") };
+    const results = await deployFunctions(targets, { token, ui: o.json ? quiet : ui });
+    if (o.json) return console.log(JSON.stringify({ ok: true, functions: results }, null, 2));
+    if (results.some((r) => r.created)) ui.log(dim("New addresses answer within about a minute."));
+    else ui.log(dim("The new version reaches every location within about a minute."));
+    return;
+  }
+  if (sub === "list" || sub === "ls") {
+    const r = await listFunctions({ token });
+    if (o.json) return console.log(JSON.stringify(r.functions ?? [], null, 2));
+    const fns = r.functions ?? [];
+    if (!fns.length) ui.log("No Edge Functions yet. Start one with  oxypages functions new <name>");
+    for (const f of fns) ui.log(`${bold(f.name)}  ${f.url}  ${dim(f.live ? `version ${f.live.version}` : "not deployed")}${f.status !== "active" ? `  ${yellow(f.status)}` : ""}`);
+    if (r.limit) ui.log(dim(`${r.limit.used} of ${r.limit.max} on your ${r.limit.tier} Functions plan`));
+    return;
+  }
+  if (sub === "logs") {
+    if (!rest[0]) fail("Name the function:  oxypages functions logs <name>", o.json);
+    if (o.level && !["all", "warn", "error"].includes(o.level)) fail("--level is all, warn or error.", o.json);
+    const limit = o.limit ? Number(o.limit) : undefined;
+    if (limit !== undefined && !(Number.isInteger(limit) && limit > 0)) fail("--limit is a whole number.", o.json);
+    const { fn, entries } = await functionLogs(rest[0], { token, level: o.level, limit });
+    if (o.json) return console.log(JSON.stringify(entries, null, 2));
+    if (!entries.length) return ui.log(`No requests logged for ${fn.name} yet. Logs show within a few seconds; plain successful requests are kept 1 in 20.`);
+    for (const e of [...entries].reverse()) for (const line of formatEntry(e)) ui.log(line);
+    ui.log(dim("Errors, 4xx/5xx answers and requests with console output are always kept; other successful requests 1 in 20."));
+    return;
+  }
+  fail(`Unknown functions command "${sub}". Use new, deploy, list or logs.`, o.json);
 }
 
 main();

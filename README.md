@@ -63,6 +63,21 @@ For a Next.js app that is not `output: "export"`, `oxypages build` runs the same
 | `oxypages projects` | List your projects |
 | `oxypages open` | Open this folder's project |
 | `oxypages unlink` | Forget which project this folder deploys to |
+| `oxypages functions new\|deploy\|list\|logs` | Edge Functions (see below) |
+
+## Edge Functions
+
+Standalone functions at their own address (`https://function-xxxxxxxx.myoxypages.com`) that any site, app or server can call, like Supabase Edge Functions. Each one is a single JavaScript file of up to 1 MB with no imports.
+
+```sh
+npx oxypages functions new hello        # writes functions/hello/index.js
+npx oxypages functions deploy hello     # creates it on the first deploy, then a new version each time
+npx oxypages functions deploy           # every folder in functions/
+npx oxypages functions list
+npx oxypages functions logs hello --level error
+```
+
+`--file <path>` deploys another file under a function's name. Secrets, connected databases and buckets, keys and allowed websites are set on the function's page at https://app.oxypages.com/functions. Needs an account (`oxypages login` or `OXYPAGES_TOKEN`).
 
 ## Deploy options
 
