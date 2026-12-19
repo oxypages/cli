@@ -24,7 +24,9 @@ async function check(tags, lastModified) {
   if (mode() === "off" || !Array.isArray(tags) || tags.length === 0) return null;
   const lm = typeof lastModified === "number" && Number.isFinite(lastModified) ? lastModified : null;
   const key = `${lm}|${tags.join("\u0000")}`;
-  const now = Date.now();
+  // performance.now(), not Date.now(): under Cache Components Next aborts a prerender that reads
+  // Date.now() (opennextjs-cloudflare#1458), and this runs inside renders.
+  const now = performance.now();
   const have = memo.get(key);
   if (have && have.exp > now) return have.p;
   const p = storeJson("POST", "/v1/tags/check", { tags, lm }).then((j) =>

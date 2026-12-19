@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "id": "tc1-19030fa59329a448",
-  "opennext": "1.21.1",
+  "id": "tc1-aeafb5fd23b90977",
+  "opennext": "1.21.2",
   "wrangler": "4.174.0",
   "files": [
     "container/build.mjs",
@@ -17,6 +17,7 @@
     "container/oxy-ssr/.npmrc",
     "container/oxy-ssr/package-lock.json",
     "container/oxy-ssr/package.json",
+    "container/oxy-ssr/patch-opennext.mjs",
     "container/project-config.mjs",
     "container/stable-build-id.mjs"
   ]

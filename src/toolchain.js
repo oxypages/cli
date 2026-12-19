@@ -82,7 +82,10 @@ export function ensureToolchain(log, { src = TOOLCHAIN_SRC, root = cacheRoot(), 
   // The image's /opt/oxy-ssr: the pinned packages + our OpenNext cache overrides beside them.
   const ssr = join(tmp, "ssr");
   mkdirSync(ssr, { recursive: true });
-  for (const f of ["package.json", "package-lock.json", ".npmrc"]) cpSync(join(tmp, "container", "oxy-ssr", f), join(ssr, f));
+  // patch-opennext.mjs is the package's postinstall (fixes we carry until OpenNext ships them).
+  for (const f of ["package.json", "package-lock.json", ".npmrc", "patch-opennext.mjs"]) {
+    if (existsSync(join(tmp, "container", "oxy-ssr", f))) cpSync(join(tmp, "container", "oxy-ssr", f), join(ssr, f));
+  }
   cpSync(join(tmp, "container", "oxy-cache"), join(ssr, "oxy-cache"), { recursive: true });
   const r = spawnSync(npm, ["ci", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: ssr, stdio: ["ignore", 2, 2], shell: process.platform === "win32" });
   if (r.error || r.status !== 0) {
