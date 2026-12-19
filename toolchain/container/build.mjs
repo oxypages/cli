@@ -282,6 +282,15 @@ const PROJECT_CACHE_PATHS = [
   ".turbo/cache",
   ".cache",
 ];
+/**
+ * Inside PROJECT_CACHE_PATHS but never carried from one build to the next:
+ * Next.js's fetch cache holds the DATA a build fetched (CMS posts, prices).
+ * Restored, a fetch with force-cache / revalidate: false - the default for a
+ * static export - answers from it, so a rebuild (a CMS deploy hook) kept
+ * shipping the old content (our own website, 18 Dec 2026). Every build fetches
+ * its data fresh; compiled-code caches (.next/cache/webpack, swc) still carry.
+ */
+const PROJECT_CACHE_EXCLUDES = [".next/cache/fetch-cache"];
 const LOCKFILES = ["pnpm-lock.yaml", "bun.lock", "bun.lockb", "yarn.lock", "package-lock.json", "npm-shrinkwrap.json"];
 
 const mb = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
@@ -429,7 +438,11 @@ async function cacheRestore({ projectDir, repoDir, home, nodeMajor, environment,
 /** After install: the framework caches. */
 async function cacheRestoreProject(session, projectDir) {
   if (!session?.stage) return;
-  if (session.projectToo) await moveIn(path.join(session.stage, "project"), projectDir, PROJECT_CACHE_PATHS);
+  if (session.projectToo) {
+    // Caches saved before 19 Dec 2026 still hold it.
+    for (const rel of PROJECT_CACHE_EXCLUDES) await rm(path.join(session.stage, "project", rel), { recursive: true, force: true }).catch(() => {});
+    await moveIn(path.join(session.stage, "project"), projectDir, PROJECT_CACHE_PATHS);
+  }
   await rm(path.dirname(session.stage), { recursive: true, force: true }).catch(() => {});
   session.stage = null;
 }
@@ -464,7 +477,7 @@ async function cacheSave(session, { projectDir, home, budgetMs }) {
     const archive = path.join(work, "cache.tgz");
     // GNU tar (the container's) exits 1 for "file changed as we read it" -
     // the archive is still complete enough for a cache. 2 is a real failure.
-    const c = await quiet("tar", ["-czf", archive, "-C", pack, ...members]);
+    const c = await quiet("tar", ["-czf", archive, ...PROJECT_CACHE_EXCLUDES.map((rel) => `--exclude=project/${rel}`), "-C", pack, ...members]);
     if (c.code > 1) throw new Error(`could not pack it (${c.err.split("\n").pop()})`);
     const bytes = (await stat(archive)).size;
     if (bytes > session.maxBytes) {
