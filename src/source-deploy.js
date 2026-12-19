@@ -124,6 +124,8 @@ export async function deploySource(root, opts, ui, deps = {}) {
   let seen = 0;
   let build = null;
   let view = null;
+  // Why a queued build waits (the platform-wide queue or another build on the account, 2026-12-19): said once per reason.
+  let lastNote = started.note ?? null;
   const t0 = now();
   for (;;) {
     try {
@@ -132,6 +134,10 @@ export async function deploySource(root, opts, ui, deps = {}) {
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) throw refusal(e);
       // A blip: ask again.
+    }
+    if (build?.status === "queued" && build.note && build.note !== lastNote) {
+      ui.step(build.note);
+      lastNote = build.note;
     }
     if (view?.log?.state === "ok") {
       try {
@@ -152,8 +158,9 @@ export async function deploySource(root, opts, ui, deps = {}) {
     const why = build.reason ? `${build.reason.title}${build.reason.fix ? `\n${build.reason.fix}` : ""}` : build.status === "canceled" ? "The build was canceled." : "The build failed.";
     const extra = build.detail && !why.includes(build.detail) ? `\n${build.detail}` : "";
     const up = build.upgradeHref ? `\nUpgrade: ${build.upgradeHref.startsWith("http") ? build.upgradeHref : `https://app.oxypages.com${build.upgradeHref}`}` : "";
-    // The log streamed above; the dashboard's Deployment History lists deployments, not failed builds.
-    throw new Error(`${why}${extra}${up}${seen ? "" : `\nBuild id: ${buildId}`}`);
+    // The log streamed above; the dashboard's Deployment History lists failed builds too (since 2026-12-19).
+    const where = started.dashboard_url ? `\nDetails: ${started.dashboard_url}` : "";
+    throw new Error(`${why}${extra}${up}${where}${seen ? "" : `\nBuild id: ${buildId}`}`);
   }
 
   const url = build.url || view.project?.productionUrl || `https://${project.subdomain}.myoxypages.com`;

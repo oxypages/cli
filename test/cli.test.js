@@ -469,3 +469,30 @@ test("deploy: a Next.js app that needs a server, without an account, is told to 
   put(root, "package.json", JSON.stringify({ scripts: { build: "exit 7" }, dependencies: { next: "16" } }));
   await assert.rejects(deploy({ dir: root, temporary: true }, stubUi()), /builds it for you from its source[\s\S]*oxypages login/);
 });
+
+test("deploySource: a queued build's wait note is shown once per reason, and a failure links the dashboard (2026-12-19)", async () => {
+  const root = tmp();
+  put(root, "package.json", JSON.stringify({ name: "q", dependencies: { next: "16.5.2" } }));
+  put(root, "app/page.tsx", "x");
+  const project = { id: "11111111-1111-4111-8111-111111111111", name: "q", subdomain: "q-abc" };
+  const busy = "All build machines are busy. Your build is queued and starts as soon as one is free.";
+  const states = [
+    { status: "queued", note: busy },
+    { status: "queued", note: busy },
+    { status: "building" },
+    { status: "error", reason: { title: "The build command failed.", fix: null } },
+  ];
+  let polls = 0;
+  const api = async (path) => {
+    if (path === "/webapps/source") return { ok: true, project, created: false, upload: { method: "PUT", url: "https://r2.test/put", headers: {} } };
+    if (path === "/webapps/source/build") return { ok: true, build_id: "b9", status: "queued", note: null, project, dashboard_url: "https://app.test/sites/x/deployments" };
+    if (path.startsWith("/webapps/source/builds/b9")) return { ok: true, project: {}, build: states[Math.min(polls++, states.length - 1)], log: { state: "waiting" } };
+    throw new Error(`unexpected ${path}`);
+  };
+  const ui = stubUi();
+  await assert.rejects(
+    deploySource(root, { token: "oxy_test" }, ui, { api, fetch: async () => new Response("", { status: 200 }), sleep: async () => {}, now: () => 0, link: () => {} }),
+    (e) => e.message.includes("The build command failed.") && e.message.includes("Details: https://app.test/sites/x/deployments"),
+  );
+  assert.equal(ui.lines.filter((l) => l.includes(busy)).length, 1, "the note once, not on every poll");
+});
