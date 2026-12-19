@@ -164,6 +164,9 @@ export function checkNextVersion({ nextVersion, peerRange, minMajor = MIN_NEXT_M
  * custom loader is set (no image service in v1), and the facts later steps
  * need written to the marker file.
  */
+/** Largest maxPostponedStateSize whose 5x inflate limit Workers' zlib accepts (128 MB, measured 19 Dec 2026). */
+export const MAX_POSTPONED_STATE_BYTES = 25 * 1024 * 1024;
+
 export const WRAP_SERVER = `async function __oxypagesServer(__oxyUser, ...__oxyArgs) {
   const __oxyCfg = await (typeof __oxyUser === "function" ? __oxyUser(...__oxyArgs) : __oxyUser);
   const __oxyO = __oxyCfg && typeof __oxyCfg === "object" ? { ...__oxyCfg } : {};
@@ -183,7 +186,18 @@ export const WRAP_SERVER = `async function __oxypagesServer(__oxyUser, ...__oxyA
     }));
   } catch {}
   if (__oxyO.output === "export") delete __oxyO.output;
-  return { ...__oxyO, images: __oxyCustom ? __oxyImg : { ...__oxyImg, unoptimized: true } };
+  // Cache Components resume: Next inflates the postponed state's "use cache" data with
+  // maxOutputLength = 5 x maxPostponedStateSize (default 100 MB, so 500 MB). Workers' zlib refuses
+  // anything over 128 MB (ERR_OUT_OF_RANGE), Next then drops every build-time cached value and
+  // renders them again, so the shell and the streamed data disagree (React #418; QA 19 Dec 2026).
+  // 25 MB keeps the inflate limit at 125 MB; a bigger or missing setting is capped to it.
+  const __oxyPpsMax = ${MAX_POSTPONED_STATE_BYTES};
+  const __oxyPpsRaw = __oxyExp.maxPostponedStateSize;
+  const __oxyPpsUnits = { b: 1, kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3, tb: 1024 ** 4, pb: 1024 ** 5 };
+  const __oxyPpsM = typeof __oxyPpsRaw === "string" ? /^\\s*(\\d+(?:\\.\\d+)?)\\s*([kmgtp]?b)?\\s*$/i.exec(__oxyPpsRaw) : null;
+  const __oxyPps = typeof __oxyPpsRaw === "number" ? __oxyPpsRaw : __oxyPpsM ? Number(__oxyPpsM[1]) * __oxyPpsUnits[(__oxyPpsM[2] || "b").toLowerCase()] : Infinity;
+  const __oxyExpOut = __oxyPps > 0 && __oxyPps <= __oxyPpsMax ? __oxyExp : { ...__oxyExp, maxPostponedStateSize: __oxyPpsMax };
+  return { ...__oxyO, experimental: __oxyExpOut, images: __oxyCustom ? __oxyImg : { ...__oxyImg, unoptimized: true } };
 }`;
 
 /**
@@ -731,7 +745,7 @@ export function edgeHeaderRules(list) {
   return out;
 }
 
-export function planRoutes({ buildId, prerender, routesManifest, middleware, hasAppFile, readMeta, config, hasPublicFile, cacheComponents = false }) {
+export function planRoutes({ buildId, prerender, routesManifest, middleware, hasAppFile, readMeta, config, hasPublicFile, cacheComponents = false, hasPagesFile = () => false }) {
   const hs = [];
   const hsIndex = new Map();
   const addHs = (h) => {
@@ -802,6 +816,23 @@ export function planRoutes({ buildId, prerender, routesManifest, middleware, has
         if (!hasPublicFile(to)) place.push({ from: `${base}.body`, to });
         entry.h = to;
         counts.static++;
+      }
+      routes[route] = entry;
+      continue;
+    }
+    // Pages Router (getStaticProps): its page is in .next/server/pages, with the JSON that client
+    // navigation reads at dataRoute (/_next/data/<build>/<page>.json). Both are served as files when
+    // the page never refreshes; otherwise the Worker answers (QA 19 Dec 2026: every one ran the Worker).
+    const dataRoute = typeof r.dataRoute === "string" && r.dataRoute.startsWith("/_next/data/") && r.dataRoute.endsWith(".json") ? r.dataRoute : null;
+    if (dataRoute && !hasAppFile(`${base}.html`)) {
+      if (rv === false && !w && hasPagesFile(`${base}.html`) && hasPagesFile(`${base}.json`)) {
+        entry.h = servedName(route, ".html");
+        place.push({ from: `${base}.html`, to: entry.h, root: "pages" });
+        place.push({ from: `${base}.json`, to: dataRoute.replace(/^\/+/, ""), root: "pages" });
+        counts.static++;
+      } else {
+        entry.w = 1;
+        counts.worker++;
       }
       routes[route] = entry;
       continue;
@@ -1190,6 +1221,8 @@ export async function splitOutput(projectDir, outDir, { middleware, config, cach
   const prerender = (await readJson(path.join(next, "prerender-manifest.json"))) ?? { routes: {}, dynamicRoutes: {} };
   const routesManifest = (await readJson(path.join(next, "routes-manifest.json"))) ?? {};
   const appFiles = new Set(await walkFiles(appDir));
+  const pagesDir = path.join(next, "server", "pages");
+  const pagesFiles = new Set(existsSync(pagesDir) ? await walkFiles(pagesDir) : []);
   const metaCache = new Map();
   const plan = planRoutes({
     buildId,
@@ -1199,6 +1232,7 @@ export async function splitOutput(projectDir, outDir, { middleware, config, cach
     config,
     cacheComponents,
     hasAppFile: (f) => appFiles.has(f),
+    hasPagesFile: (f) => pagesFiles.has(f),
     hasPublicFile: (f) => publicFiles.has(f),
     readMeta: (base) => {
       if (!metaCache.has(base)) {
@@ -1215,10 +1249,10 @@ export async function splitOutput(projectDir, outDir, { middleware, config, cach
       return metaCache.get(base);
     },
   });
-  for (const { from, to } of plan.place) {
+  for (const { from, to, root } of plan.place) {
     const dest = path.join(outDir, to);
     await mkdir(path.dirname(dest), { recursive: true });
-    await copyFile(path.join(appDir, from), dest);
+    await copyFile(path.join(root === "pages" ? pagesDir : appDir, from), dest);
   }
 
   // 3. The not-found page, served by the edge for unknown paths when edge404 allows.
@@ -1396,7 +1430,7 @@ export async function runNextSsr(projectDir, { job, env, run, log, ssrRoot = SSR
 export function cacheComponentsWarning(frozen) {
   const what =
     frozen > 0
-      ? `so the ${frozen === 1 ? "1 page that would refresh on a schedule is" : `${frozen} pages that would refresh on a schedule are`} served as built and only change when you deploy again (revalidatePath and revalidateTag don't refresh them either).`
+      ? `so ${frozen === 1 ? "the 1 page that would refresh on a schedule is served as built and only changes when you deploy again (revalidatePath and revalidateTag don't refresh it either)." : `the ${frozen} pages that would refresh on a schedule are served as built and only change when you deploy again (revalidatePath and revalidateTag don't refresh them either).`}`
       : "so cached pages stay as built and only change when you deploy again (revalidatePath and revalidateTag don't refresh them).";
   return `This app turns on Cache Components (cacheComponents in next.config). OxyPages can't refresh pages cached this way in the background yet, ${what} Parts of pages rendered on request still run on every visit.`;
 }
