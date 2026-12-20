@@ -145,3 +145,79 @@ export function confirm(question) {
     });
   });
 }
+
+/* ------------------------------------------------------- shared variables */
+/*
+ * Shared variables (2026-12-21, NOT RELEASED): set once on the account, used
+ * by many projects and Edge Functions (Account > Environment Variables in the
+ * dashboard). A project's own variable with the same name wins. Same security
+ * rules as above: the value comes from a hidden prompt or a pipe, never an
+ * argument, and is never shown. Only a key for the whole account (not one
+ * limited to some projects) can use these.
+ */
+
+/** "production", "preview" or nothing (both). Pure. */
+export function sharedEnvironments(raw) {
+  if (raw === undefined || raw === "") return { environments: ["production", "preview"] };
+  const e = environmentOf(raw);
+  return e.error ? { error: e.error } : { environments: [e.environment] };
+}
+
+/** --link all | a comma list of projects / Edge Functions (id, subdomain, name) -> "all" | ids, or an error. Pure. */
+export function resolveLinks(raw, sites, functions) {
+  if (raw === undefined || raw === "") return { link: [] };
+  if (String(raw).trim().toLowerCase() === "all") return { link: "all" };
+  const ids = [];
+  for (const ref of String(raw).split(",").map((s) => s.trim()).filter(Boolean)) {
+    const s = sites.find((x) => x.id === ref || x.subdomain === ref || x.name === ref);
+    const f = s ? null : findFunction(functions, ref);
+    if (!s && !f) return { error: `No project or Edge Function called "${ref}" on this account.` };
+    ids.push((s ?? f).id);
+  }
+  return { link: [...new Set(ids)] };
+}
+
+async function accountTargets({ token, apiFn }) {
+  const [{ sites = [] } = {}, fns] = await Promise.all([apiFn("/v1/sites", { token }), apiFn("/v1/functions", { token }).catch(() => ({ functions: [] }))]);
+  return { sites, functions: fns?.functions ?? [] };
+}
+
+/** The one project or Edge Function a link/unlink is about: --function, --project, or this folder's project. */
+export async function linkTargetId({ token, root, project, fn, apiFn = api }) {
+  const t = await envTarget({ token, root, project, fn, apiFn });
+  const m = /^\/v1\/(?:sites|functions)\/([^/]+)\/env$/.exec(t.base);
+  return { id: decodeURIComponent(m[1]), label: t.label };
+}
+
+export async function listShared({ token, apiFn = api }) {
+  const r = await apiFn("/v1/env/shared", { token });
+  return { variables: r?.variables ?? [], sites: r?.sites ?? [] };
+}
+
+/** Add (or with replace, update) one shared variable. link: "all" | ids (added to, never removed). */
+export async function setShared({ token, key, value, kind, environments, link, replace, apiFn = api }) {
+  const { variables } = await listShared({ token, apiFn });
+  const found = variables.find((v) => v.key === key && v.environments.some((e) => environments.includes(e)));
+  if (found && !replace) throw new Error(`${key} is already shared. Replace its value with  oxypages env update ${key} --shared`);
+  if (!found && replace) throw new Error(`${key} isn't shared yet. Add it with  oxypages env add ${key} --shared`);
+  const body = { key, value, environments: found ? found.environments : environments, link, ...(kind ? { kind } : {}) };
+  const r = await apiFn("/v1/env/shared", { method: "POST", token, body });
+  return { created: !found, kind: r?.kind ?? kind ?? found?.kind ?? null };
+}
+
+export async function removeShared({ token, key, environment, apiFn = api }) {
+  const q = new URLSearchParams({ confirm: "true", ...(environment ? { environment } : {}) });
+  await apiFn(`/v1/env/shared/${encodeURIComponent(key)}?${q}`, { method: "DELETE", token });
+}
+
+export async function linkShared({ token, key, siteId, all, environment, apiFn = api }) {
+  const q = environment ? `?${new URLSearchParams({ environment })}` : "";
+  return apiFn(`/v1/env/shared/${encodeURIComponent(key)}/link${q}`, { method: "POST", token, body: all ? { all: true } : { site_ids: [siteId] } });
+}
+
+export async function unlinkShared({ token, key, siteId, environment, apiFn = api }) {
+  const q = new URLSearchParams({ confirm: "true", ...(environment ? { environment } : {}) });
+  return apiFn(`/v1/env/shared/${encodeURIComponent(key)}/unlink?${q}`, { method: "POST", token, body: { site_id: siteId } });
+}
+
+export { accountTargets };

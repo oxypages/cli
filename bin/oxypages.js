@@ -7,7 +7,27 @@ import { deploy } from "../src/deploy.js";
 import { buildProject } from "../src/build.js";
 import { loginWithBrowser, loginWithToken, openBrowser } from "../src/login.js";
 import { deployFunctions, deployTargets, formatEntry, functionLogs, listFunctions, newFunction } from "../src/functions.js";
-import { KINDS, confirm, envTarget, environmentOf, listEnv, readHidden, readStdin, removeEnv, setEnv, stripOneNewline } from "../src/env.js";
+import {
+  KINDS,
+  accountTargets,
+  confirm,
+  envTarget,
+  environmentOf,
+  linkShared,
+  linkTargetId,
+  listEnv,
+  listShared,
+  readHidden,
+  readStdin,
+  removeEnv,
+  removeShared,
+  resolveLinks,
+  setEnv,
+  setShared,
+  sharedEnvironments,
+  stripOneNewline,
+  unlinkShared,
+} from "../src/env.js";
 
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
 const wrap = (code) => (s) => (color ? `\x1b[${code}m${s}\x1b[0m` : String(s));
@@ -46,6 +66,10 @@ ${bold("Environment variables")} (this folder's project; --project <id|subdomain
                                                  printf %s "$VALUE" | oxypages env add NAME
   oxypages env update <NAME> [production|preview]  Replace the value of an existing one
   oxypages env rm <NAME> [production|preview]    Remove one (asks first; --yes to skip)
+  oxypages env ls --shared                       Shared variables: set once on the account, used by many projects
+  oxypages env add <NAME> --shared --link all    Add one for every project (or --link shop,api-site to pick)
+  oxypages env update|rm <NAME> --shared         Replace or delete a shared one
+  oxypages env link|unlink <NAME>                Use a shared variable in this project (or --project / --function; link --all)
   --kind secret|plain|build   How it is stored (default: secret; build for public names like NEXT_PUBLIC_*)
   Values are write-only: they can't be read back or pulled. Every change is in your Audit Log.
 
@@ -119,6 +143,9 @@ async function main() {
         limit: { type: "string" },
         kind: { type: "string" },
         function: { type: "string" },
+        shared: { type: "boolean" },
+        link: { type: "string" },
+        all: { type: "boolean" },
         yes: { type: "boolean", short: "y" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
@@ -230,6 +257,7 @@ async function envCommand(positionals, o) {
   const token = currentToken(o.token);
   if (!token) fail("Environment variables need an account. Run  oxypages login  first (or set OXYPAGES_TOKEN).", o.json);
   if (o.kind && !KINDS.includes(o.kind)) fail("--kind is secret, plain or build.", o.json);
+  if (o.shared || sub === "link" || sub === "unlink") return sharedEnvCommand(sub, rest, token, o);
   const listing = sub === "ls" || sub === "list";
   const key = listing ? null : rest[0];
   const env = environmentOf(listing ? rest[0] : rest[1]);
@@ -280,6 +308,81 @@ async function envCommand(positionals, o) {
   if (o.json) return console.log(JSON.stringify({ ok: true, key, environment, kind: r.kind, created: r.created }));
   ui.ok(`${r.created ? "Added" : "Updated"} ${bold(key)}${target.isFunction ? "" : ` in ${environment}`}${r.kind ? dim(`  (${r.kind})`) : ""}.`);
   ui.log(dim(`${target.isFunction ? "The function sees it within about a minute." : "Live server code sees it within about a minute; a build variable applies from the next deploy."} The value can't be shown again.`));
+}
+
+/** oxypages env ... --shared, env link, env unlink: the account's shared variables. */
+async function sharedEnvCommand(sub, rest, token, o) {
+  const listing = sub === "ls" || sub === "list";
+  const key = listing ? null : rest[0];
+  if (!listing && !key) fail(`Name the variable:  oxypages env ${sub} NAME${o.shared ? " --shared" : ""}`, o.json);
+  const envArg = listing ? undefined : rest[1];
+  if (listing) {
+    const { variables, sites } = await listShared({ token });
+    if (o.json) return console.log(JSON.stringify(variables, null, 2));
+    if (!variables.length) return ui.log("No shared variables yet. Add one with  oxypages env add NAME --shared --link all");
+    const name = new Map(sites.map((s) => [s.id, s.name || s.subdomain]));
+    for (const v of variables) {
+      const where = v.linkAll ? "all projects" : (v.siteIds ?? []).map((id) => name.get(id) ?? id).join(", ") || "not linked";
+      ui.log(`${bold(v.key)}  ${dim(v.kind)}  ${v.environments.join("+")}  ${dim(where)}`);
+    }
+    return;
+  }
+  if (sub === "link" || sub === "unlink") {
+    const environment = envArg ? environmentOf(envArg) : null;
+    if (environment?.error) fail(environment.error, o.json);
+    if (sub === "link" && o.all) {
+      await linkShared({ token, key, all: true, environment: environment?.environment });
+      if (o.json) return console.log(JSON.stringify({ ok: true, key, all: true }));
+      return ui.ok(`${bold(key)} is now used by every project and Edge Function, including new ones.`);
+    }
+    const t = await linkTargetId({ token, root: resolve("."), project: o.project, fn: o.function });
+    if (sub === "unlink" && !o.yes) {
+      if (!process.stdin.isTTY) fail("Add --yes to unlink without being asked.", o.json);
+      if (!(await confirm(`Stop using shared ${key} in ${t.label}?`))) return ui.log("Nothing changed.");
+    }
+    await (sub === "link" ? linkShared : unlinkShared)({ token, key, siteId: t.id, environment: environment?.environment });
+    if (o.json) return console.log(JSON.stringify({ ok: true, key, siteId: t.id, [sub === "link" ? "linked" : "unlinked"]: true }));
+    ui.ok(sub === "link" ? `${bold(key)} is now used by ${bold(t.label)}.` : `${bold(key)} is no longer used by ${bold(t.label)}.`);
+    ui.log(dim("Live server code sees the change within about a minute; a build variable changes with the next deploy."));
+    return;
+  }
+  if (!["add", "update", "rm", "remove"].includes(sub)) fail(`Unknown env command "${sub}". Use ls, add, update, rm, link or unlink.`, o.json);
+  if (sub === "rm" || sub === "remove") {
+    const environment = envArg ? environmentOf(envArg) : null;
+    if (environment?.error) fail(environment.error, o.json);
+    if (!o.yes) {
+      if (!process.stdin.isTTY) fail("Add --yes to delete a shared variable without being asked.", o.json);
+      if (!(await confirm(`Delete shared ${key} from every project that uses it?`))) return ui.log("Nothing removed.");
+    }
+    await removeShared({ token, key, environment: environment?.environment });
+    if (o.json) return console.log(JSON.stringify({ ok: true, key, removed: true }));
+    return ui.ok(`Deleted shared ${bold(key)}.`);
+  }
+  const envs = sharedEnvironments(envArg);
+  if (envs.error) fail(envs.error, o.json);
+  let link = [];
+  if (o.link) {
+    const { sites, functions } = await accountTargets({ token, apiFn: api });
+    const r = resolveLinks(o.link, sites, functions);
+    if (r.error) fail(r.error, o.json);
+    link = r.link;
+  }
+  let value;
+  if (!process.stdin.isTTY) value = stripOneNewline(await readStdin());
+  else {
+    try {
+      value = await readHidden(`Value for ${key} (hidden): `);
+    } catch (e) {
+      fail(e.message, o.json);
+    }
+  }
+  if (!value) fail("No value given. Type it at the prompt, or pipe it in:  printf %s \"$VALUE\" | oxypages env add NAME --shared", o.json);
+  const r = await setShared({ token, key, value, kind: o.kind, environments: envs.environments, link, replace: sub === "update" });
+  value = "";
+  if (o.json) return console.log(JSON.stringify({ ok: true, key, kind: r.kind, created: r.created }));
+  ui.ok(`${r.created ? "Added" : "Updated"} shared ${bold(key)}${r.kind ? dim(`  (${r.kind})`) : ""}.`);
+  if (r.created && !o.link) ui.log(dim(`Not used anywhere yet: run  oxypages env link ${key}  in a project folder, or add --link all.`));
+  ui.log(dim("Live server code sees it within about a minute; a build variable applies from the next deploy. The value can't be shown again."));
 }
 
 async function functionsCommand(positionals, o) {
