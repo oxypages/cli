@@ -7,6 +7,7 @@ import { deploy } from "../src/deploy.js";
 import { buildProject } from "../src/build.js";
 import { loginWithBrowser, loginWithToken, openBrowser } from "../src/login.js";
 import { deployFunctions, deployTargets, formatEntry, functionLogs, listFunctions, newFunction } from "../src/functions.js";
+import { KINDS, confirm, envTarget, environmentOf, listEnv, readHidden, readStdin, removeEnv, setEnv, stripOneNewline } from "../src/env.js";
 
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
 const wrap = (code) => (s) => (color ? `\x1b[${code}m${s}\x1b[0m` : String(s));
@@ -39,6 +40,15 @@ ${bold("Usage")}
   oxypages open                Open this folder's project in the browser
   oxypages unlink              Forget which project this folder deploys to
 
+${bold("Environment variables")} (this folder's project; --project <id|subdomain> or --function <name> for another)
+  oxypages env ls [production|preview]           Names, kinds and when they changed (values are never shown)
+  oxypages env add <NAME> [production|preview]   Add one. You type the value hidden, or pipe it in:
+                                                 printf %s "$VALUE" | oxypages env add NAME
+  oxypages env update <NAME> [production|preview]  Replace the value of an existing one
+  oxypages env rm <NAME> [production|preview]    Remove one (asks first; --yes to skip)
+  --kind secret|plain|build   How it is stored (default: secret; build for public names like NEXT_PUBLIC_*)
+  Values are write-only: they can't be read back or pulled. Every change is in your Audit Log.
+
 ${bold("Edge Functions")} (standalone functions at their own address, like Supabase Edge Functions)
   oxypages functions new <name>       Write a starter in functions/<name>/index.js
   oxypages functions deploy [name]    Deploy functions/<name>/index.js (created on its first deploy);
@@ -46,7 +56,7 @@ ${bold("Edge Functions")} (standalone functions at their own address, like Supab
   oxypages functions list             Your Edge Functions and their addresses
   oxypages functions logs <name>      Recent requests and console output (--level warn|error, --limit n)
   One function is one JavaScript file of up to 1 MB, with no imports. Use --file <path> to deploy
-  another file. Secrets and connections are set on the function's page in the dashboard.
+  another file. Secrets: oxypages env add NAME --function <name>. Connections are on the function's page.
 
 ${bold("Deploy options")}
   --temporary          Deploy without an account even if you're signed in (expires unless claimed)
@@ -83,7 +93,7 @@ function fail(msg, json) {
 
 async function main() {
   const argv = process.argv.slice(2);
-  const commands = new Set(["deploy", "build", "login", "logout", "projects", "ls", "open", "unlink", "help", "functions", "fn"]);
+  const commands = new Set(["deploy", "build", "login", "logout", "projects", "ls", "open", "unlink", "help", "functions", "fn", "env"]);
   const cmd = argv[0] && commands.has(argv[0]) ? argv.shift() : "deploy";
 
   let parsed;
@@ -107,6 +117,9 @@ async function main() {
         file: { type: "string" },
         level: { type: "string" },
         limit: { type: "string" },
+        kind: { type: "string" },
+        function: { type: "string" },
+        yes: { type: "boolean", short: "y" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
       },
@@ -189,6 +202,10 @@ async function main() {
         await functionsCommand(positionals, o);
         return;
       }
+      case "env": {
+        await envCommand(positionals, o);
+        return;
+      }
       case "open": {
         const link = readLink(resolve(positionals[0] || "."));
         if (!link?.url && !link?.subdomain) fail("This folder isn't linked to a project yet. Deploy it first.");
@@ -206,6 +223,63 @@ async function main() {
   } catch (e) {
     fail(e?.message || String(e), o.json);
   }
+}
+
+async function envCommand(positionals, o) {
+  const [sub = "ls", ...rest] = positionals;
+  const token = currentToken(o.token);
+  if (!token) fail("Environment variables need an account. Run  oxypages login  first (or set OXYPAGES_TOKEN).", o.json);
+  if (o.kind && !KINDS.includes(o.kind)) fail("--kind is secret, plain or build.", o.json);
+  const listing = sub === "ls" || sub === "list";
+  const key = listing ? null : rest[0];
+  const env = environmentOf(listing ? rest[0] : rest[1]);
+  if (env.error) fail(env.error, o.json);
+  const environment = env.environment;
+  if (o.function && environment !== "production") fail("An Edge Function has one set of variables: leave out the environment.", o.json);
+  const target = await envTarget({ token, root: resolve("."), project: o.project, fn: o.function });
+
+  if (listing) {
+    const vars = await listEnv(target, { token, environment: listing && rest[0] ? environment : undefined });
+    if (o.json) return console.log(JSON.stringify(vars, null, 2));
+    if (!vars.length) return ui.log(`No environment variables on ${bold(target.label)}${rest[0] ? ` in ${environment}` : ""} yet. Add one with  oxypages env add NAME`);
+    ui.log(dim(`${target.label}`));
+    for (const v of vars) ui.log(`${bold(v.key)}  ${dim(v.kind)}  ${target.isFunction ? "" : `${v.environment ?? "production"}  `}${dim(v.updated_at ? new Date(v.updated_at).toLocaleString() : "")}`);
+    return;
+  }
+  if (!["add", "update", "rm", "remove"].includes(sub)) {
+    if (sub === "pull") fail("Values are write-only on OxyPages, so they can't be pulled. Keep your own .env file for local development.", o.json);
+    fail(`Unknown env command "${sub}". Use ls, add, update or rm.`, o.json);
+  }
+  if (!key) fail(`Name the variable:  oxypages env ${sub} NAME`, o.json);
+
+  if (sub === "rm" || sub === "remove") {
+    if (!o.yes) {
+      if (!process.stdin.isTTY) fail("Add --yes to remove a variable without being asked.", o.json);
+      if (!(await confirm(`Remove ${key} from ${target.label}${target.isFunction ? "" : ` (${environment})`}?`))) return ui.log("Nothing removed.");
+    }
+    await removeEnv(target, { token, key, environment });
+    if (o.json) return console.log(JSON.stringify({ ok: true, key, environment, removed: true }));
+    ui.ok(`Removed ${bold(key)}${target.isFunction ? "" : ` from ${environment}`}.`);
+    ui.log(dim(target.isFunction ? "The function stops seeing it within about a minute." : "Live server code stops seeing it within about a minute; a build variable changes with the next deploy."));
+    return;
+  }
+
+  // add / update: the value comes from a pipe or a hidden prompt, never from the command line.
+  let value;
+  if (!process.stdin.isTTY) value = stripOneNewline(await readStdin());
+  else {
+    try {
+      value = await readHidden(`Value for ${key} (hidden): `);
+    } catch (e) {
+      fail(e.message, o.json);
+    }
+  }
+  if (!value) fail("No value given. Type it at the prompt, or pipe it in:  printf %s \"$VALUE\" | oxypages env add NAME", o.json);
+  const r = await setEnv(target, { token, key, value, kind: o.kind, environment, replace: sub === "update" });
+  value = "";
+  if (o.json) return console.log(JSON.stringify({ ok: true, key, environment, kind: r.kind, created: r.created }));
+  ui.ok(`${r.created ? "Added" : "Updated"} ${bold(key)}${target.isFunction ? "" : ` in ${environment}`}${r.kind ? dim(`  (${r.kind})`) : ""}.`);
+  ui.log(dim(`${target.isFunction ? "The function sees it within about a minute." : "Live server code sees it within about a minute; a build variable applies from the next deploy."} The value can't be shown again.`));
 }
 
 async function functionsCommand(positionals, o) {

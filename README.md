@@ -63,7 +63,27 @@ For a Next.js app that is not `output: "export"`, `oxypages build` runs the same
 | `oxypages projects` | List your projects |
 | `oxypages open` | Open this folder's project |
 | `oxypages unlink` | Forget which project this folder deploys to |
+| `oxypages env ls\|add\|update\|rm` | Environment variables (see below) |
 | `oxypages functions new\|deploy\|list\|logs` | Edge Functions (see below) |
+
+## Environment variables
+
+Like `vercel env`. They apply to the project this folder deploys to; use `--project <id or subdomain>` for another project, or `--function <name>` for an Edge Function's secrets.
+
+```sh
+npx oxypages env ls                       # names, kinds and when they changed
+npx oxypages env add STRIPE_SECRET_KEY    # asks for the value; nothing you type is shown
+printf %s "$STRIPE_SECRET_KEY" | npx oxypages env add STRIPE_SECRET_KEY   # or pipe it in (CI)
+npx oxypages env add API_URL preview --kind plain
+npx oxypages env update STRIPE_SECRET_KEY # replace the value
+npx oxypages env rm STRIPE_SECRET_KEY --yes
+```
+
+- Environments are `production` (default) and `preview`.
+- `--kind secret|plain|build`: secret by default; names with a public prefix such as `NEXT_PUBLIC_` default to build.
+- Values are write-only: nothing can read them back, so there is no `env pull`. A value is never a command-line argument (your shell history would keep it).
+- Live server code sees a change within about a minute; build variables apply from the next deploy.
+- Needs a key with the Environment Variables permissions (the one `oxypages login` makes has them). Every change shows in your account's Audit Log with the key's name.
 
 ## Edge Functions
 
@@ -77,7 +97,7 @@ npx oxypages functions list
 npx oxypages functions logs hello --level error
 ```
 
-`--file <path>` deploys another file under a function's name. Secrets, connected databases and buckets, keys and allowed websites are set on the function's page at https://app.oxypages.com/functions. Needs an account (`oxypages login` or `OXYPAGES_TOKEN`).
+`--file <path>` deploys another file under a function's name. Set its secrets with `oxypages env add NAME --function <name>`; connected databases and buckets, keys and allowed websites are set on the function's page at https://app.oxypages.com/functions. Needs an account (`oxypages login` or `OXYPAGES_TOKEN`).
 
 ## Deploy options
 
