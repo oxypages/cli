@@ -7,6 +7,7 @@ import { deploy } from "../src/deploy.js";
 import { buildProject } from "../src/build.js";
 import { loginWithBrowser, loginWithToken, openBrowser } from "../src/login.js";
 import { deployFunctions, deployTargets, formatEntry, functionLogs, listFunctions, newFunction } from "../src/functions.js";
+import { OUTCOME_WORDS, STATE_WORDS, bodyFrom, cronAction, createCron, getCron, jobBody, limitsLine, listCron, parseHeaderArgs, parseNotify, resolveJob, runWords, updateCron, cronRuns } from "../src/cron.js";
 import {
   KINDS,
   accountTargets,
@@ -73,6 +74,22 @@ ${bold("Environment variables")} (this folder's project; --project <id|subdomain
   --kind secret|plain|build   How it is stored (default: secret; build for public names like NEXT_PUBLIC_*)
   Values are write-only: they can't be read back or pulled. Every change is in your Audit Log.
 
+${bold("Cron Jobs")} (call an https URL on a schedule, like cron-job.org; they belong to your account)
+  oxypages cron ls                          Your jobs: schedule, next run, last result, plan limits
+  oxypages cron add <url> --schedule <s>    Create one. --schedule "0 9 * * *" (five fields) or @hourly,
+                                            @daily, @weekly, @monthly; --tz <zone> (default: this computer's)
+  oxypages cron update <job>                Change it: any of the options below (others stay as they are)
+  oxypages cron run <job>                   Run it now and print the result
+  oxypages cron runs <job>                  The last runs (--limit n)
+  oxypages cron pause <job>                 Stop it running on its schedule
+  oxypages cron resume <job>                Start it again (also turns on a job switched off after failures)
+  oxypages cron rm <job>                    Delete it and its history (asks first; --yes to skip)
+  <job> is its title or id. Options: --title, --url, --method GET|POST|PUT|PATCH|DELETE|HEAD,
+  --body <text> | --body-file <path>, --body-type json|form|text, --timeout <seconds>,
+  --header <Name> (you type the value hidden, or pipe one in), --header "Name: value" (not for secrets),
+  --remove-header <Name>, --notify none|all|switch-off,failure,recovery.
+  Protect your endpoint: --header Authorization, type "Bearer <your secret>", and check it in your code.
+
 ${bold("Edge Functions")} (standalone functions at their own address, like Supabase Edge Functions)
   oxypages functions new <name>       Write a starter in functions/<name>/index.js
   oxypages functions deploy [name]    Deploy functions/<name>/index.js (created on its first deploy);
@@ -117,7 +134,7 @@ function fail(msg, json) {
 
 async function main() {
   const argv = process.argv.slice(2);
-  const commands = new Set(["deploy", "build", "login", "logout", "projects", "ls", "open", "unlink", "help", "functions", "fn", "env"]);
+  const commands = new Set(["deploy", "build", "login", "logout", "projects", "ls", "open", "unlink", "help", "functions", "fn", "env", "cron"]);
   const cmd = argv[0] && commands.has(argv[0]) ? argv.shift() : "deploy";
 
   let parsed;
@@ -146,6 +163,18 @@ async function main() {
         shared: { type: "boolean" },
         link: { type: "string" },
         all: { type: "boolean" },
+        title: { type: "string" },
+        url: { type: "string" },
+        schedule: { type: "string" },
+        tz: { type: "string" },
+        method: { type: "string" },
+        body: { type: "string" },
+        "body-file": { type: "string" },
+        "body-type": { type: "string" },
+        timeout: { type: "string" },
+        header: { type: "string", multiple: true },
+        "remove-header": { type: "string", multiple: true },
+        notify: { type: "string" },
         yes: { type: "boolean", short: "y" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
@@ -231,6 +260,10 @@ async function main() {
       }
       case "env": {
         await envCommand(positionals, o);
+        return;
+      }
+      case "cron": {
+        await cronCommand(positionals, o);
         return;
       }
       case "open": {
@@ -383,6 +416,141 @@ async function sharedEnvCommand(sub, rest, token, o) {
   ui.ok(`${r.created ? "Added" : "Updated"} shared ${bold(key)}${r.kind ? dim(`  (${r.kind})`) : ""}.`);
   if (r.created && !o.link) ui.log(dim(`Not used anywhere yet: run  oxypages env link ${key}  in a project folder, or add --link all.`));
   ui.log(dim("Live server code sees it within about a minute; a build variable applies from the next deploy. The value can't be shown again."));
+}
+
+async function cronCommand(positionals, o) {
+  const [sub = "ls", ...rest] = positionals;
+  const token = currentToken(o.token);
+  if (!token) fail("Cron jobs need an account. Run  oxypages login  first (or set OXYPAGES_TOKEN).", o.json);
+  const when = (iso) => (iso ? new Date(iso).toLocaleString() : "");
+  const notice = (list) => {
+    if (list?.platform?.notice) ui.warn(list.platform.notice);
+  };
+
+  if (sub === "ls" || sub === "list") {
+    const list = await listCron({ token });
+    if (o.json) return console.log(JSON.stringify({ jobs: list.jobs ?? [], limits: list.limits, usage: list.usage, platform: list.platform }, null, 2));
+    notice(list);
+    const jobs = list.jobs ?? [];
+    if (!jobs.length) ui.log("No cron jobs yet. Create one with  oxypages cron add https://example.com/tasks/cleanup --schedule @hourly");
+    for (const j of jobs) {
+      const state = STATE_WORDS[j.state] ?? j.state;
+      ui.log(`${bold(j.title)}  ${j.state === "active" ? green(state) : j.state === "off_failures" ? red(state) : yellow(state)}  ${dim(j.id)}`);
+      ui.log(`  ${j.method} ${j.url}${j.headerNames?.length ? dim(`  headers: ${j.headerNames.join(", ")}`) : ""}`);
+      ui.log(`  ${j.scheduleWords} ${dim(`(${j.schedule}, ${j.timeZone})`)}${j.nextRuns?.[0] ? `  next ${when(j.nextRuns[0])}` : ""}`);
+      ui.log(`  ${j.last ? `last: ${runWords({ outcome: j.last.outcome, status: j.last.status, durationMs: j.last.durationMs, error: j.last.error })}  ${dim(when(j.last.at))}` : dim("not run yet")}`);
+      if (j.state === "off_failures") ui.log(red(`  Failed ${j.consecutiveFailures} times in a row. Fix it, try  oxypages cron run, then  oxypages cron resume.`));
+    }
+    const line = limitsLine(list);
+    if (line) ui.log(dim(line));
+    return;
+  }
+
+  if (!["add", "create", "update", "edit", "run", "runs", "history", "pause", "resume", "rm", "remove", "delete"].includes(sub)) {
+    fail(`Unknown cron command "${sub}". Use ls, add, update, run, runs, pause, resume or rm.`, o.json);
+  }
+
+  if (sub === "add" || sub === "create") {
+    if (rest[0] && !o.url) o = { ...o, url: rest[0] };
+    const body = await cronInput(o, null);
+    const r = await createCron(body, { token });
+    const j = r.job;
+    if (o.json) return console.log(JSON.stringify({ ok: true, job: j }, null, 2));
+    ui.ok(`Created ${bold(j.title)}: ${j.method} ${j.url}`);
+    ui.log(`  ${j.scheduleWords} ${dim(`(${j.timeZone})`)}${j.nextRuns?.[0] ? `, next ${when(j.nextRuns[0])}` : ""}`);
+    ui.log(dim(`Try it now:  oxypages cron run "${j.title}"`));
+    return;
+  }
+
+  if (!rest[0]) fail(`Name the cron job (its title or id):  oxypages cron ${sub} <job>`, o.json);
+  const ref = await resolveJob(rest[0], { token });
+
+  if (sub === "update" || sub === "edit") {
+    const { job: existing } = await getCron(ref.id, { token });
+    const body = await cronInput(o, existing);
+    const r = await updateCron(existing.id, body, { token });
+    if (o.json) return console.log(JSON.stringify({ ok: true, job: r.job }, null, 2));
+    ui.ok(`Saved ${bold(r.job.title)}: ${r.job.method} ${r.job.url}, ${r.job.scheduleWords} (${r.job.timeZone}).`);
+    return;
+  }
+  if (sub === "run") {
+    if (!o.json) ui.step(`Running ${ref.title ? bold(ref.title) : ref.id}...`);
+    const r = await cronAction(ref.id, "run", { token });
+    if (o.json) return console.log(JSON.stringify({ ok: true, run: r.run, job: r.job }, null, 2));
+    const run = r.run;
+    if (run.outcome === "ok") ui.ok(runWords(run));
+    else ui.warn(runWords(run));
+    if (run.response) ui.log(dim(run.response.length > 300 ? `${run.response.slice(0, 300)}...` : run.response));
+    if (run.switchedOff) ui.warn("This run switched the job off (3 failures in a row). Fix it, then  oxypages cron resume.");
+    return;
+  }
+  if (sub === "runs" || sub === "history") {
+    const limit = o.limit ? Number(o.limit) : undefined;
+    if (limit !== undefined && !(Number.isInteger(limit) && limit > 0)) fail("--limit is a whole number.", o.json);
+    const r = await cronRuns(ref.id, { token });
+    const runs = limit ? (r.runs ?? []).slice(0, limit) : (r.runs ?? []);
+    if (o.json) return console.log(JSON.stringify(runs, null, 2));
+    if (!runs.length) return ui.log(`No runs yet. Try it with  oxypages cron run "${r.job?.title ?? ref.id}"`);
+    for (const run of runs) {
+      const words = OUTCOME_WORDS[run.outcome] ?? run.outcome;
+      const tone = run.outcome === "ok" ? green : run.outcome === "skipped" ? dim : red;
+      ui.log(`${dim(when(run.startedAt))}  ${tone(words)}${run.status !== null ? ` ${run.status}` : ""}${run.durationMs !== null ? dim(` ${run.durationMs} ms`) : ""}  ${dim(run.trigger === "manual" ? "Run Now" : "scheduled")}`);
+      if (run.error && run.outcome !== "ok") ui.log(`  ${run.error}`);
+      if (run.switchedOff) ui.log(red("  This run switched the job off."));
+      if (run.recovered) ui.log(green("  Working again after failing."));
+    }
+    ui.log(dim(`The last ${r.kept ?? 50} runs are kept; answers for ${r.keptDays ?? 2} days.`));
+    return;
+  }
+  if (sub === "pause" || sub === "resume") {
+    const r = await cronAction(ref.id, sub, { token });
+    if (o.json) return console.log(JSON.stringify({ ok: true, job: r.job }, null, 2));
+    ui.ok(sub === "pause" ? `Paused ${bold(r.job.title)}. It won't run on its schedule until you resume it.` : `${bold(r.job.title)} is on${r.job.nextRuns?.[0] ? `, next run ${when(r.job.nextRuns[0])}` : ""}.`);
+    return;
+  }
+  // rm
+  if (!o.yes) {
+    if (!process.stdin.isTTY) fail("Add --yes to delete a cron job without being asked.", o.json);
+    if (!(await confirm(`Delete the cron job ${ref.title ? `"${ref.title}"` : ref.id}? It stops running and its history is deleted.`))) return ui.log("Nothing deleted.");
+  }
+  await cronAction(ref.id, "delete", { token });
+  if (o.json) return console.log(JSON.stringify({ ok: true, id: ref.id, deleted: true }));
+  ui.ok(`Deleted ${ref.title ? bold(ref.title) : ref.id}.`);
+}
+
+/** The job body from the options; header values are asked hidden (or read from a pipe), never taken from argv. */
+async function cronInput(o, existing) {
+  let headers;
+  let notify;
+  let body;
+  try {
+    headers = parseHeaderArgs(o.header ?? []);
+    notify = parseNotify(o.notify);
+    body = bodyFrom(o);
+  } catch (e) {
+    fail(e.message, o.json);
+  }
+  const ask = headers.filter((h) => h.value === null);
+  if (ask.length) {
+    if (!process.stdin.isTTY) {
+      if (ask.length > 1) fail("Only one header value can be piped in. Run it in a terminal to type each one hidden.", o.json);
+      ask[0].value = stripOneNewline(await readStdin());
+    } else {
+      for (const h of ask) {
+        try {
+          h.value = await readHidden(`Value for the ${h.name} header (hidden): `);
+        } catch (e) {
+          fail(e.message, o.json);
+        }
+      }
+    }
+    for (const h of ask) if (!h.value) fail(`No value given for the ${h.name} header.`, o.json);
+  }
+  try {
+    return jobBody(o, { existing, headers, removeHeaders: o["remove-header"] ?? [], body, notify });
+  } catch (e) {
+    fail(e.message, o.json);
+  }
 }
 
 async function functionsCommand(positionals, o) {

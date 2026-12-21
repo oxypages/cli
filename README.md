@@ -65,6 +65,7 @@ For a Next.js app that is not `output: "export"`, `oxypages build` runs the same
 | `oxypages unlink` | Forget which project this folder deploys to |
 | `oxypages env ls\|add\|update\|rm\|link\|unlink` | Environment variables, also shared ones (see below) |
 | `oxypages functions new\|deploy\|list\|logs` | Edge Functions (see below) |
+| `oxypages cron ls\|add\|update\|run\|runs\|pause\|resume\|rm` | Cron Jobs (see below) |
 
 ## Environment variables
 
@@ -116,6 +117,29 @@ npx oxypages functions logs hello --level error
 ```
 
 `--file <path>` deploys another file under a function's name. Set its secrets with `oxypages env add NAME --function <name>`; connected databases and buckets, keys and allowed websites are set on the function's page at https://app.oxypages.com/functions. Needs an account (`oxypages login` or `OXYPAGES_TOKEN`).
+
+## Cron Jobs
+
+Call an https URL on a schedule, like cron-job.org: one of your `api/` routes, an Edge Function or any other service. Jobs belong to your account, not to a project, and are the same jobs as on the dashboard's Functions > Cron Jobs tab.
+
+```sh
+npx oxypages cron add https://my-shop.myoxypages.com/api/daily-report \
+  --title "Daily report" --schedule "0 9 * * *" --tz Asia/Singapore \
+  --header Authorization                  # asks for the value hidden: type "Bearer <your secret>"
+npx oxypages cron ls                      # schedule, next run, last result, your plan's limits
+npx oxypages cron run "Daily report"      # run it now and print the answer
+npx oxypages cron runs "Daily report"     # the last runs
+npx oxypages cron update "Daily report" --schedule @hourly
+npx oxypages cron pause "Daily report"    # resume turns it back on
+npx oxypages cron rm "Daily report" --yes
+```
+
+- A job is named by its title or its id.
+- `--schedule`: five cron fields (`"*/15 * * * *"`, `"0 9 * * 1-5"`) or `@hourly`, `@daily`, `@weekly`, `@monthly`. `--tz` sets the time zone (default: this computer's). Your Functions plan sets how many jobs you can have and how often they may run; `cron ls` shows both.
+- `--method GET|POST|PUT|PATCH|DELETE|HEAD` (default GET), `--body '{"task":"digest"}'` or `--body-file <path>` with `--body-type json|form|text`, `--timeout <seconds>`, `--notify none|all|switch-off,failure,recovery`.
+- **Protect your endpoint** with your own secret header and check it in your code. `--header Authorization` asks for the value at a hidden prompt; in CI pipe one value in: `printf %s "Bearer $CRON_SECRET" | npx oxypages cron add ... --header Authorization`. Header values are never shown again. `--header "X-Task: digest"` works for headers that aren't secret; names that look secret (Authorization, keys, tokens, cookies) must use the prompt. `--remove-header <Name>` drops one; an update keeps the saved values of headers you don't name.
+- Success is any 2xx or 3xx answer (redirects aren't followed). 3 failures in a row switch a job off; fix it, `cron run` it, then `cron resume`.
+- Each run counts as one Functions request on your account. Needs an account (`oxypages login` or `OXYPAGES_TOKEN`).
 
 ## Deploy options
 
