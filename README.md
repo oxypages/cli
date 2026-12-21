@@ -63,7 +63,7 @@ For a Next.js app that is not `output: "export"`, `oxypages build` runs the same
 | `oxypages projects` | List your projects |
 | `oxypages open` | Open this folder's project |
 | `oxypages unlink` | Forget which project this folder deploys to |
-| `oxypages env ls\|add\|update\|rm` | Environment variables (see below) |
+| `oxypages env ls\|add\|update\|rm\|link\|unlink` | Environment variables, also shared ones (see below) |
 | `oxypages functions new\|deploy\|list\|logs` | Edge Functions (see below) |
 
 ## Environment variables
@@ -84,6 +84,24 @@ npx oxypages env rm STRIPE_SECRET_KEY --yes
 - Values are write-only: nothing can read them back, so there is no `env pull`. A value is never a command-line argument (your shell history would keep it).
 - Live server code sees a change within about a minute; build variables apply from the next deploy.
 - Needs a key with the Environment Variables permissions (the one `oxypages login` makes has them). Every change shows in your account's Audit Log with the key's name.
+
+### Shared variables
+
+Set a value once on your account and use it in many projects and Edge Functions (like Vercel's shared environment variables). A project's own variable with the same name wins.
+
+```sh
+npx oxypages env ls --shared                          # names, kinds and where each is used
+npx oxypages env add STRIPE_SECRET_KEY --shared --link all          # every project, including new ones
+npx oxypages env add RESEND_API_KEY --shared --link shop,newsletter # or pick projects / Edge Functions
+npx oxypages env update STRIPE_SECRET_KEY --shared    # replace the value everywhere
+npx oxypages env link RESEND_API_KEY                  # use it in this folder's project (or --project / --function)
+npx oxypages env unlink RESEND_API_KEY --yes
+npx oxypages env rm RESEND_API_KEY --shared --yes     # delete it from every project that uses it
+```
+
+- A shared variable applies to `production` and `preview` unless you name one.
+- Values follow the same rules as above: write-only, never an argument, live server code sees a change within about a minute.
+- Needs a key that works across the whole account (the one `oxypages login` makes does). Keys limited to some projects are refused.
 
 ## Edge Functions
 
