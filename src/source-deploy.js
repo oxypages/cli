@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import { api as realApi, ApiError } from "./api.js";
 import { readLink, writeLink } from "./config.js";
 import { readPackageJson } from "./project.js";
-import { packSource } from "./source.js";
+import { listSourceFiles, packSource } from "./source.js";
 
 /**
  * DIRECT DEPLOY BY SOURCE UPLOAD (2026-12-19), the twin of plain `vercel deploy`: a Next.js
@@ -50,7 +50,7 @@ function printNew(text, seen, ui) {
 }
 
 /**
- * opts: { name, project, token, json }   ui: { log, step, ok, warn, bold, dim }
+ * opts: { name, project, token, json, includeIgnored }   ui: { log, step, ok, warn, bold, dim }
  * deps (tests): { api, fetch, sleep, now, pack }
  */
 export async function deploySource(root, opts, ui, deps = {}) {
@@ -72,7 +72,7 @@ export async function deploySource(root, opts, ui, deps = {}) {
     }
   }
 
-  const packed = (deps.pack ?? packSource)(root);
+  const packed = (deps.pack ?? packSource)(root, listSourceFiles(root, { includeIgnored: opts.includeIgnored }));
   ui.step(`Packing the source to build on OxyPages (${packed.files} file${packed.files === 1 ? "" : "s"}, ${mb(packed.bytes)} packed)`);
 
   let start;

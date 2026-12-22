@@ -45,11 +45,27 @@ function listen(port, handler) {
   });
 }
 
-export function openBrowser(url) {
-  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+/** The command that opens a web address, or null for anything that is not one (a file, an app). */
+export function browserCommand(url, platform = process.platform, env = process.env) {
+  let u;
   try {
-    const child = spawn(cmd, args, { stdio: "ignore", detached: true });
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (platform === "darwin") return ["open", [u.href]];
+  // Not `cmd /c start`: cmd ends the address at its first &. The full path, because Windows looks
+  // for a program in the current folder first.
+  if (platform === "win32") return [`${env.SystemRoot || "C:\\Windows"}\\System32\\rundll32.exe`, ["url.dll,FileProtocolHandler", u.href]];
+  return ["xdg-open", [u.href]];
+}
+
+export function openBrowser(url) {
+  const command = browserCommand(url);
+  if (!command) return;
+  try {
+    const child = spawn(...command, { stdio: "ignore", detached: true });
     child.on("error", () => {});
     child.unref();
   } catch {

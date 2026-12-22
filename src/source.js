@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { ignoredIn } from "./ignored.js";
 import { readPackageJson } from "./project.js";
 
 /**
@@ -42,103 +43,36 @@ const ALWAYS_SKIP_FILES = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
 /** .env, .env.local, .env.production... (variables come from the project's Environment Variables). */
 export const isEnvFile = (name) => /^\.env(\..*)?$/.test(name);
 
-/** One .gitignore line -> {re, negate, dirOnly}, or null for blanks and comments. Base = the folder it sits in. */
-export function gitignoreRule(line, base) {
-  let p = line.replace(/\r$/, "");
-  if (!p.trim() || p.startsWith("#")) return null;
-  // Trailing spaces are ignored unless escaped.
-  p = p.replace(/(?<!\\)\s+$/, "");
-  let negate = false;
-  if (p.startsWith("!")) {
-    negate = true;
-    p = p.slice(1);
-  } else if (p.startsWith("\\!") || p.startsWith("\\#")) p = p.slice(1);
-  let dirOnly = false;
-  if (p.endsWith("/")) {
-    dirOnly = true;
-    p = p.replace(/\/+$/, "");
-  }
-  if (!p) return null;
-  // A slash at the start or in the middle anchors the pattern to `base`; otherwise it matches at any depth.
-  const anchored = p.includes("/");
-  p = p.replace(/^\/+/, "");
-  let re = "";
-  for (let i = 0; i < p.length; i++) {
-    const ch = p[i];
-    if (ch === "*") {
-      if (p[i + 1] === "*") {
-        const before = i === 0 || p[i - 1] === "/";
-        const after = p[i + 2] === "/" || i + 2 === p.length;
-        if (before && after) {
-          if (p[i + 2] === "/") {
-            re += "(?:.*/)?";
-            i += 2;
-          } else {
-            re += ".*";
-            i += 1;
-          }
-          continue;
-        }
-      }
-      re += "[^/]*";
-    } else if (ch === "?") re += "[^/]";
-    else if (ch === "[") {
-      const end = p.indexOf("]", i + 1);
-      if (end === -1) re += "\\[";
-      else {
-        re += `[${p.slice(i + 1, end).replace(/^!/, "^").replace(/\\/g, "\\\\")}]`;
-        i = end;
-      }
-    } else if (ch === "\\" && i + 1 < p.length) {
-      re += p[++i].replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-    } else re += ch.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  }
-  const prefix = base ? `${base.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}/` : "";
-  return { re: new RegExp(`^${prefix}${anchored ? "" : "(?:.*/)?"}${re}$`), negate, dirOnly };
-}
-
-/** Last matching rule wins (git's rule). rel is POSIX, relative to the project root. */
-export function ignoredBy(rules, rel, isDir) {
-  let ignored = false;
-  for (const r of rules) {
-    if (r.dirOnly && !isDir) continue;
-    if (r.re.test(rel)) ignored = !r.negate;
-  }
-  return ignored;
-}
-
-function readRules(absDir, base) {
-  const p = join(absDir, ".gitignore");
-  if (!existsSync(p)) return [];
-  return readFileSync(p, "utf8").split("\n").map((l) => gitignoreRule(l, base)).filter(Boolean);
-}
+export { gitignoreRule, ignoredBy } from "./ignored.js";
 
 /**
- * Every file of the project to upload: .gitignore files honoured (the root one and any in
- * sub-folders), plus ALWAYS_SKIP_DIRS, .env files and OS junk left out always. Symlinks are
- * left out (a build machine could not follow them anyway). Returns [{rel, abs, size, mode}].
+ * Every file of the project to upload: .gitignore honoured (src/ignored.js, the repository's
+ * rules above the app folder included), plus ALWAYS_SKIP_DIRS, .env files and OS junk left out
+ * always. Symlinks are left out (a build machine could not follow them anyway).
+ * Returns [{rel, abs, size, mode}].
  */
-export function listSourceFiles(root) {
+export function listSourceFiles(root, { includeIgnored = false } = {}) {
   const out = [];
-  const walk = (abs, relDir, rules) => {
-    const here = [...rules, ...readRules(abs, relDir)];
+  const rules = includeIgnored ? null : ignoredIn(root);
+  const walk = (abs, relDir) => {
+    rules?.enter(abs, relDir);
     for (const e of readdirSync(abs, { withFileTypes: true })) {
       const p = join(abs, e.name);
       const rel = relDir ? `${relDir}/${e.name}` : e.name;
       if (e.isSymbolicLink()) continue;
       if (e.isDirectory()) {
         if (ALWAYS_SKIP_DIRS.has(e.name)) continue;
-        if (ignoredBy(here, rel, true)) continue;
-        walk(p, rel, here);
+        if (rules?.has(rel, true)) continue;
+        walk(p, rel);
       } else if (e.isFile()) {
         if (ALWAYS_SKIP_FILES.has(e.name) || isEnvFile(e.name)) continue;
-        if (ignoredBy(here, rel, false)) continue;
+        if (rules?.has(rel, false)) continue;
         const st = lstatSync(p);
         out.push({ rel, abs: p, size: st.size, mode: st.mode & 0o111 ? 0o755 : 0o644 });
       }
     }
   };
-  walk(root, "", []);
+  walk(root, "");
   return out.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
 }
 

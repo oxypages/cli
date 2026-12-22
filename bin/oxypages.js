@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { resolve } from "node:path";
 import { api, VERSION } from "../src/api.js";
-import { clearToken, currentToken, readLink, removeLink } from "../src/config.js";
+import { clearToken, currentToken, linkUrl, readLink, removeLink } from "../src/config.js";
 import { deploy } from "../src/deploy.js";
 import { buildProject } from "../src/build.js";
 import { loginWithBrowser, loginWithToken, openBrowser } from "../src/login.js";
@@ -108,6 +108,7 @@ ${bold("Deploy options")}
   --build-command <c>  Run this instead of "npm run build"
   --output <folder>    The build's output folder, if it isn't found automatically
   --root <file.html>   The page to serve at / when there's no index.html
+  --include-ignored    Upload the files .gitignore hides too (left out when this folder itself is uploaded)
   --json               Print the result as JSON (for scripts and agents)
   --token <oxy_...>    Use this API key (or set OXYPAGES_TOKEN)
 
@@ -151,6 +152,7 @@ async function main() {
         "build-command": { type: "string" },
         output: { type: "string" },
         root: { type: "string" },
+        "include-ignored": { type: "boolean" },
         json: { type: "boolean" },
         token: { type: "string" },
         "no-install": { type: "boolean" },
@@ -202,6 +204,7 @@ async function main() {
             buildCommand: o["build-command"],
             output: o.output,
             root: o.root,
+            includeIgnored: !!o["include-ignored"],
             token: o.token,
             json: !!o.json,
           },
@@ -267,9 +270,8 @@ async function main() {
         return;
       }
       case "open": {
-        const link = readLink(resolve(positionals[0] || "."));
-        if (!link?.url && !link?.subdomain) fail("This folder isn't linked to a project yet. Deploy it first.");
-        const url = link.url || `https://${link.subdomain}.myoxypages.com`;
+        const url = linkUrl(readLink(resolve(positionals[0] || ".")));
+        if (!url) fail("This folder isn't linked to a project yet. Deploy it first.");
         ui.log(url);
         openBrowser(url);
         return;

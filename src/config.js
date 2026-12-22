@@ -70,6 +70,17 @@ export function readLink(root) {
   return readJson(linkPath(root));
 }
 
+/** The linked project's https address, or null. The file is in the project folder, so a cloned repository can bring its own. */
+export function linkUrl(link) {
+  try {
+    const u = new URL(link?.url);
+    if (u.protocol === "https:") return u.href.replace(/\/$/, "");
+  } catch {
+    /* no address in the file: use the subdomain */
+  }
+  return /^[a-z0-9-]{1,63}$/i.test(link?.subdomain ?? "") ? `https://${link.subdomain}.myoxypages.com` : null;
+}
+
 export function writeLink(root, link) {
   writeJson(linkPath(root), link);
   ignoreOxypagesDir(root);

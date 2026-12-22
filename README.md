@@ -6,7 +6,7 @@ Deploy websites and built apps to [OxyPages](https://oxypages.com) from your ter
 npx oxypages
 ```
 
-Run it in a project folder. If the project has a build script, the CLI installs dependencies and runs the build on your computer, then uploads the output folder (`dist`, `build` or `out`). A plain folder of HTML is uploaded as it is.
+Run it in a project folder. If the project has a build script, the CLI installs dependencies and runs the build on your computer, then uploads the output folder (`dist`, `build` or `out`). A plain folder of HTML is uploaded as it is, without the files your `.gitignore` hides (`--include-ignored` uploads those too).
 
 ## Without an account
 
@@ -21,7 +21,7 @@ npx oxypages login   # opens your browser; sign in or create a free account
 npx oxypages         # first deploy creates a project and links this folder to it
 ```
 
-The link lives in `.oxypages/project.json` (added to `.gitignore`). Every deploy after the first updates the same project. Only new or changed files are uploaded: files the project already has are reused on the server, so a redeploy of a large site sends just what changed. How much one deployment can upload, the largest file and the total storage depend on your plan: see https://oxypages.com/help/publishing/upload-limits In CI, set `OXYPAGES_TOKEN` to an API key from Account Settings → API Keys instead of signing in.
+The link lives in `.oxypages/project.json` (added to `.gitignore`). Every deploy after the first updates the same project. Only new or changed files are uploaded: files the project already has are reused on the server, so a redeploy of a large site sends just what changed. How much one deployment can upload, the largest file and the total storage depend on your plan: see https://oxypages.com/help/publishing/upload-limits In CI, set `OXYPAGES_TOKEN` to an API key from Account Settings → API Keys instead of signing in; a key limited to one project is enough for deploys. Install and build commands don't get to see it.
 
 Want OxyPages to build on every push instead? Connect the repository with GitHub: https://app.oxypages.com/new/import
 
@@ -42,7 +42,7 @@ or per branch: `{ "git": { "deploymentEnabled": { "main": false, "feature/*": tr
 
 ### Server-rendered Next.js
 
-**Simplest (like `vercel deploy`):** run `npx oxypages` in the app folder while signed in. The CLI uploads the source (it honours `.gitignore` and always leaves out `node_modules`, `.next`, `.open-next`, `.vercel`, `.git`, `.oxypages` and `.env*` files) and OxyPages builds it on its own machines, exactly like a Git push, then prints the live address. Variables come from the project's Environment Variables. It uses build minutes like any build, and shows as "Direct Upload" in the history.
+**Simplest (like `vercel deploy`):** run `npx oxypages` in the app folder while signed in. The CLI uploads the source (it honours `.gitignore`, also the one at the top of your repository, and always leaves out `node_modules`, `.next`, `.open-next`, `.vercel`, `.git`, `.oxypages` and `.env*` files) and OxyPages builds it on its own machines, exactly like a Git push, then prints the live address. Variables come from the project's Environment Variables. It uses build minutes like any build, and shows as "Direct Upload" in the history.
 
 **Build on this computer instead (like `vercel build` + `vercel deploy --prebuilt`):**
 
@@ -153,11 +153,12 @@ npx oxypages cron rm "Daily report" --yes
 | `--build-command <cmd>` | Run this instead of `npm run build` |
 | `--output <folder>` | The build output folder, if it isn't found automatically |
 | `--root <file.html>` | The page served at `/` when there's no `index.html` |
+| `--include-ignored` | Also upload the files `.gitignore` hides, when the folder itself is uploaded |
 | `--json` | Print the result as JSON (for scripts and AI agents) |
 
 Supported: anything that builds to static files - Vite (React, Vue, Svelte), Create React App, Astro, SvelteKit (static adapter), Nuxt generate, Gatsby, Angular, Eleventy, Docusaurus, VitePress and Next.js with `output: "export"`.
 
-Never uploaded: `node_modules`, `.git` and other dot folders, `.env` files, source maps, and (for a plain folder) `package.json` and lock files.
+Never uploaded: `node_modules`, `.git` and other dot folders, `.env` files, source maps, and (for a plain folder) `package.json`, lock files and files your `.gitignore` hides. A build output folder always uploads in full, also when `.gitignore` hides it. A plain folder with a JSON file that holds a private key is refused, because every uploaded file is public.
 
 Requires Node.js 18.17 or newer. Docs: https://oxypages.com/cli
 

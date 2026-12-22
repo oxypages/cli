@@ -1,5 +1,5 @@
 import { basename, join, resolve } from "node:path";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { api, ApiError, zipForm } from "./api.js";
 import { currentToken, readLink, writeLink } from "./config.js";
 import { listFiles, prepare, readPackageJson } from "./project.js";
@@ -32,7 +32,7 @@ function minutesUntil(iso) {
 }
 
 /**
- * opts: { dir, temporary, name, project, build, prebuilt, buildCommand, output, root, token, install, json }
+ * opts: { dir, temporary, name, project, build, prebuilt, buildCommand, output, root, includeIgnored, token, install, json }
  * ui:   { log, step, ok, warn, bold, dim }
  */
 export async function deploy(opts, ui) {
@@ -56,7 +56,7 @@ export async function deploy(opts, ui) {
           "run  oxypages login  and deploy again. Or add  output: \"export\"  to next.config for a static site that deploys without one.",
       );
     }
-    return deploySource(root, { name: opts.name, project: opts.project, token, json: opts.json }, ui);
+    return deploySource(root, { name: opts.name, project: opts.project, token, json: opts.json, includeIgnored: opts.includeIgnored }, ui);
   }
 
   let prepared;
@@ -75,9 +75,15 @@ export async function deploy(opts, ui) {
   }
   if (prepared.framework) ui.step(`Detected ${prepared.framework.name}`);
 
-  const files = withConfigFile(listFiles(prepared.dir, { isProjectRoot: prepared.dir === root }), config, prepared.dir === root);
+  const leftOut = [];
+  const files = withConfigFile(listFiles(prepared.dir, { isProjectRoot: prepared.dir === root, includeIgnored: opts.includeIgnored, leftOut }), config, prepared.dir === root);
+  const isHtml = (rel) => /\.html?$/i.test(rel);
+  const home = opts.root || "index.html";
+  const hiddenPage = leftOut.includes(home) ? home : files.some((f) => isHtml(f.rel)) ? null : leftOut.find(isHtml);
+  if (hiddenPage) throw new Error(`.gitignore hides ${hiddenPage}, so it would be left out. To upload the files .gitignore hides too, add  --include-ignored.`);
   if (files.length === 0) throw new Error(`There is nothing to deploy in ${prepared.label}.`);
-  if (!files.some((f) => /\.html?$/i.test(f.rel))) throw new Error(`${prepared.label === "." ? "This folder" : prepared.label} has no HTML page to serve.`);
+  if (!files.some((f) => isHtml(f.rel))) throw new Error(`${prepared.label === "." ? "This folder" : prepared.label} has no HTML page to serve.`);
+  if (prepared.dir === root) refusePrivateKeys(files);
   const total = files.reduce((s, f) => s + f.size, 0);
 
   if (!token) {
@@ -90,9 +96,29 @@ export async function deploy(opts, ui) {
   }
 
   ui.step(`Deploying ${prepared.label === "." ? "this folder" : `${prepared.label}/`} (${files.length} file${files.length === 1 ? "" : "s"}, ${mb(total)})`);
-  if (!token) return deployTemporary(makeZip(files), opts, ui);
+  const note = leftOutNote(leftOut);
+  if (note) ui.warn(note);
   const spa = !!prepared.framework && SPA_FRAMEWORKS.has(prepared.framework.name);
-  return deployToAccount(root, files, token, opts, ui, spa);
+  const result = await (token ? deployToAccount(root, files, token, opts, ui, spa) : deployTemporary(makeZip(files), opts, ui));
+  return result && note ? { ...result, warnings: [...result.warnings, note] } : result;
+}
+
+/** One line on what .gitignore kept out of the upload, or null. */
+export function leftOutNote(leftOut) {
+  if (!leftOut.length) return null;
+  const one = leftOut.length === 1;
+  const names = [...leftOut].sort().slice(0, 3).join(", ") + (leftOut.length > 3 ? ", ..." : "");
+  return `Left out ${leftOut.length} file${one ? "" : "s"} that .gitignore hides (${names}). To upload ${one ? "it" : "them"} too, add --include-ignored.`;
+}
+
+/** A cloud service account's key file next to the site's own files would get a public address. */
+function refusePrivateKeys(files) {
+  for (const f of files) {
+    if (!/\.json$/i.test(f.rel) || f.size > 64 * 1024) continue;
+    if (/"private_key"\s*:\s*"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\[rn])+[A-Za-z0-9+/=]{40}/.test(readFileSync(f.abs, "utf8"))) {
+      throw new Error(`${f.rel} holds a private key, and every uploaded file is public. Move it out of this folder or add it to .gitignore, then deploy again.`);
+    }
+  }
 }
 
 /** The ZIP for the fallback paths, built only when one is needed. */

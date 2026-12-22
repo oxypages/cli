@@ -1,6 +1,7 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
+import { ignoredIn } from "./ignored.js";
 
 /**
  * What to deploy: find the project, run its build on this machine (the way
@@ -87,10 +88,22 @@ export function findOutput(root, framework) {
   return null;
 }
 
+/**
+ * Whether a folder is really inside the project, symlinks followed. A cloned repository names its
+ * own output folder; only a folder the person typed (--output) may be anywhere else.
+ */
+export function insideProject(root, dir) {
+  const rel = relative(realpathSync(root), realpathSync(dir));
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 export function runCommand(command, cwd, log, quiet = false) {
   log(`> ${command}`);
+  // The project's packages run in here: they have no use for the deploy key.
+  const env = { ...process.env };
+  delete env.OXYPAGES_TOKEN;
   // --json keeps stdout for the result alone: the build's output goes to stderr.
-  const r = spawnSync(command, { cwd, stdio: quiet ? ["inherit", 2, 2] : "inherit", shell: true, env: process.env });
+  const r = spawnSync(command, { cwd, stdio: quiet ? ["inherit", 2, 2] : "inherit", shell: true, env });
   if (r.error) throw new Error(`Could not run "${command}": ${r.error.message}`);
   if (r.status !== 0) throw new Error(`"${command}" failed (exit code ${r.status}).`);
 }
@@ -140,6 +153,9 @@ export function prepare(root, opts, log) {
         "Point at it with  --output <folder>.",
     );
   }
+  if (!opts.build && !insideProject(root, join(root, out))) {
+    throw new Error(`The output folder ${out} points outside this project. If that is right, deploy it with  --output ${out}.`);
+  }
   return { dir: join(root, out), label: out, framework, built: true };
 }
 
@@ -156,25 +172,32 @@ function skipFile(name) {
   return false;
 }
 
-/** Every file under dir, relative POSIX paths, skipping junk, secrets and dot folders. */
-export function listFiles(dir, { isProjectRoot = false } = {}) {
+/**
+ * Every file under dir, relative POSIX paths, skipping junk, secrets and dot folders. When the
+ * project's own folder is the upload, files .gitignore hides are left out too, and their paths
+ * pushed to `leftOut`: everything uploaded gets a public address.
+ */
+export function listFiles(dir, { isProjectRoot = false, includeIgnored = false, leftOut = [] } = {}) {
   const out = [];
-  const walk = (abs) => {
+  const rules = isProjectRoot && !includeIgnored ? ignoredIn(dir) : null;
+  const walk = (abs, relDir, hidden) => {
+    if (!hidden) rules?.enter(abs, relDir);
     for (const e of readdirSync(abs, { withFileTypes: true })) {
       const p = join(abs, e.name);
       const rel = relative(dir, p).split(sep).join("/");
       if (e.isDirectory()) {
         if (SKIP_DIRS.has(e.name)) continue;
         if (e.name.startsWith(".") && e.name !== ".well-known") continue;
-        walk(p);
+        walk(p, rel, hidden || !!rules?.has(rel, true));
       } else if (e.isFile()) {
         if (skipFile(e.name)) continue;
         if (e.name.startsWith(".") && !rel.startsWith(".well-known/") && e.name !== "_redirects" && e.name !== "_headers") continue;
         if (isProjectRoot && !rel.includes("/") && SKIP_ROOT_FILES.has(e.name)) continue;
-        out.push({ rel, abs: p, size: statSync(p).size });
+        if (hidden || rules?.has(rel, false)) leftOut.push(rel);
+        else out.push({ rel, abs: p, size: statSync(p).size });
       }
     }
   };
-  walk(dir);
+  walk(dir, "", false);
   return out.sort((a, b) => a.rel.localeCompare(b.rel));
 }

@@ -5,11 +5,11 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { prepare } from "./project.js";
+import { join, resolve, sep } from "node:path";
+import { insideProject, prepare } from "./project.js";
 import { findProjectConfig, readBuildFromConfig } from "./project-config.js";
 import { ignoreOxypagesDir } from "./config.js";
-import { buildWithToolchain, usesServerToolchain } from "./ssr-build.js";
+import { OUTPUT_FILES, buildWithToolchain, usesServerToolchain } from "./ssr-build.js";
 
 const MARKER = join(".oxypages", "output.json");
 
@@ -89,6 +89,11 @@ export function prebuiltOutput(root, opts) {
   const marker = readBuildMarker(root);
   if (marker) {
     if (!check(marker.output)) throw new Error(`The last build's output folder (${marker.output}) is gone. Run  oxypages build  again.`);
+    // The marker sits in the project folder, so a cloned repository can bring its own.
+    if (!insideProject(root, resolve(root, marker.output))) {
+      throw new Error(`The last build's output folder (${marker.output}) is outside this project. If that is right, deploy it with  oxypages --prebuilt --output ${marker.output}`);
+    }
+    if (marker.ssr === true && marker.output !== OUTPUT_FILES.split(sep).join("/")) throw new Error("The last build's record is not valid. Run  oxypages build  again.");
     const cfg = findProjectConfig(root);
     const now = configSha(cfg);
     const warning =
@@ -98,6 +103,6 @@ export function prebuiltOutput(root, opts) {
     return { output: marker.output, framework: marker.framework ? { name: marker.framework } : null, warning, ssr: marker.ssr === true };
   }
   const fromConfig = readBuildFromConfig(findProjectConfig(root));
-  if (fromConfig.output && fromConfig.output !== "." && check(fromConfig.output)) return { output: fromConfig.output, framework: null };
+  if (fromConfig.output && fromConfig.output !== "." && check(fromConfig.output) && insideProject(root, resolve(root, fromConfig.output))) return { output: fromConfig.output, framework: null };
   throw new Error("No build output to deploy. Run  oxypages build  first (or pass  --output <folder>).");
 }

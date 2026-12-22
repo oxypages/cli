@@ -17,7 +17,7 @@
     "node": ">=18.17"
   },
   "scripts": {
-    "test": "node --test test/cli.test.js test/ssr.test.js test/functions.test.js test/env.test.js test/cron.test.js"
+    "test": "node --test test/cli.test.js test/ssr.test.js test/functions.test.js test/env.test.js test/cron.test.js test/safety.test.js"
   },
   "keywords": [
     "oxypages",
