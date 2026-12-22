@@ -97,8 +97,22 @@ const CACHE_TMP = process.env.OXY_CACHE_TMP || (LOCAL ? tmpdir() : WORK);
 // ---- logging -------------------------------------------------------------------
 
 let mask = (s) => s;
+/** The same rule as src/jobs.ts maskParts: whole values, and each line of a value with several lines. */
+function maskParts(values) {
+  const parts = new Set();
+  for (const v of values) {
+    if (typeof v !== "string" || v.length < 4) continue;
+    parts.add(v);
+    if (!/[\r\n]/.test(v)) continue;
+    for (const raw of v.split(/\r\n|\r|\n/)) {
+      const line = raw.trim();
+      if (line.length >= 8 && !/^-----(BEGIN|END) [^-]*-----$/.test(line)) parts.add(line);
+    }
+  }
+  return [...parts].sort((a, b) => b.length - a.length);
+}
 function makeMasker(values) {
-  const secrets = [...new Set(values.filter((v) => typeof v === "string" && v.length >= 4))].sort((a, b) => b.length - a.length);
+  const secrets = maskParts(values);
   return (line) => {
     let out = line;
     for (const s of secrets) if (out.includes(s)) out = out.split(s).join("***");
@@ -260,14 +274,15 @@ function installedNodes() {
 
 // ---- build cache -----------------------------------------------------------------------
 //
-// One gzip'd tar per build, two trees inside it:
+// Two gzip'd tars per build, "home" and "project":
 //   home/<path>     package-manager stores (restored BEFORE install)
 //   project/<path>  framework caches       (restored AFTER install: npm ci
 //                   deletes node_modules, which holds .vite / .cache / .astro)
 // node_modules itself is not cached: npm ci wipes it, and the warm-install
 // numbers (README spike) come from the stores. The project's Durable Object
 // decides which entry is restored and where a save goes (src/jobs.ts
-// cachePlan); bytes stream through builder.internal/.../cache/part/<n>.
+// cachePlan) - a preview never gets production's "project" archive; bytes
+// stream through builder.internal/.../cache/<archive>/part/<n>.
 // Nothing here can fail a build: every cache problem is a log line.
 
 const HOME_CACHE_PATHS = [".npm/_cacache", ".local/share/pnpm/store", ".cache/yarn", ".yarn/berry/cache", ".bun/install/cache"];
@@ -291,6 +306,8 @@ const PROJECT_CACHE_PATHS = [
  * its data fresh; compiled-code caches (.next/cache/webpack, swc) still carry.
  */
 const PROJECT_CACHE_EXCLUDES = [".next/cache/fetch-cache"];
+const CACHE_ARCHIVES = ["home", "project"];
+const CACHE_WORDS = { home: "package caches", project: "framework caches" };
 const LOCKFILES = ["pnpm-lock.yaml", "bun.lock", "bun.lockb", "yarn.lock", "package-lock.json", "npm-shrinkwrap.json"];
 
 const mb = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
@@ -370,7 +387,7 @@ async function cacheFetch(url, init, signal) {
  * Lookup + restore. Returns the session (what the DO allowed, where the
  * staged tree is), or null when the cache is unavailable.
  */
-async function cacheRestore({ projectDir, repoDir, home, nodeMajor, environment, budgetMs }) {
+async function cacheRestore({ projectDir, repoDir, home, nodeMajor, budgetMs }) {
   const lock = await lockHash(projectDir, repoDir);
   let look;
   try {
@@ -384,73 +401,85 @@ async function cacheRestore({ projectDir, repoDir, home, nodeMajor, environment,
     return null;
   }
   const L = look.json;
-  const session = { lock, save: Boolean(L.save), maxBytes: L.maxBytes, partBytes: L.partBytes, stage: null, projectToo: false };
+  // `hits` missing: a coordinator from before the two archives. Build without the cache.
+  const session = { save: Boolean(L.save && L.hits), maxBytes: L.maxBytes, work: null, project: false, unchanged: new Set() };
   if (!L.restore) {
     log("[oxypages] Build cache: not restored (redeploy without cache). A fresh cache is saved after this build.");
     return session;
   }
-  if (!L.hit) {
+  const archives = CACHE_ARCHIVES.filter((a) => L.hits?.[a]);
+  if (!archives.length) {
     log("[oxypages] Build cache: none yet for this branch - the first build saves one.");
     return session;
   }
   const t0 = Date.now();
-  const work = await mkdtemp(path.join(CACHE_TMP, "restore-"));
-  const archive = path.join(work, "cache.tgz");
+  session.work = await mkdtemp(path.join(CACHE_TMP, "restore-"));
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), budgetMs);
-  try {
-    for (let i = 0; i < L.hit.parts; i++) {
-      const res = await cacheFetch(`${CHANNEL}/cache/part/${i}`, { method: "GET" }, ac.signal);
-      if (!res.ok || !res.body) throw new Error(`part ${i} answered ${res.status}`);
-      await pipeline(Readable.fromWeb(res.body), createWriteStream(archive, { flags: i === 0 ? "w" : "a" }));
-    }
-    const got = (await stat(archive)).size;
-    if (got !== L.hit.bytes) throw new Error(`got ${mb(got)} of ${mb(L.hit.bytes)}`);
-    const stage = path.join(work, "tree");
-    await mkdir(stage);
-    const x = await quiet("tar", ["-xzf", archive, "-C", stage, "--no-same-owner", "--no-same-permissions"]);
-    await rm(archive, { force: true });
-    if (x.code !== 0) throw new Error(`could not unpack it (${x.err.split("\n").pop()})`);
-    const moved = await moveIn(path.join(stage, "home"), home, HOME_CACHE_PATHS);
-    // A preview restoring the PRODUCTION branch's cache takes only the
-    // package stores: framework caches (.next/cache's fetch cache, webpack's
-    // compiled server code) were made with production's variables.
-    session.projectToo = !(L.hit.source === "production" && environment === "preview");
-    session.stage = stage;
+  const got = (
+    await Promise.all(
+      archives.map(async (a) => {
+        try {
+          await fetchArchive(a, L.hits[a], path.join(session.work, a), ac.signal);
+          return a;
+        } catch (e) {
+          log(`[oxypages] Build cache: could not restore the ${CACHE_WORDS[a]} (${ac.signal.aborted ? "took too long" : e.message}) - building without them.`);
+          return null;
+        }
+      }),
+    )
+  ).filter(Boolean);
+  clearTimeout(timer);
+  if (!got.length) return session;
+  const moved = got.includes("home") ? await moveIn(path.join(session.work, "home", "home"), home, HOME_CACHE_PATHS) : 0;
+  session.project = got.includes("project");
+  for (const a of got) {
     // Same lockfile, same scope, under a day old: the save after the build
     // would upload the same packages again (95 MB took 33 s on 2026-11-16,
     // after the site was already live). Skip it; a day-old or different
     // lockfile still refreshes the cache.
-    if (L.hit.exact && session.projectToo && typeof L.hit.ageMs === "number" && L.hit.ageMs < CACHE_FRESH_MS) session.unchanged = true;
-    const from = L.hit.source === "production" ? "the production branch" : "this branch";
-    log(
-      `[oxypages] Build cache: restored ${mb(L.hit.bytes)} from ${from}${L.hit.exact ? "" : " (an earlier lockfile)"}${session.projectToo ? "" : ", package caches only"} in ${ms(Date.now() - t0)}${moved ? "" : " - nothing in it applied"}.`,
-    );
-  } catch (e) {
-    log(`[oxypages] Build cache: could not restore (${ac.signal.aborted ? "took too long" : e.message}) - building without it.`);
-    await rm(work, { recursive: true, force: true }).catch(() => {});
-  } finally {
-    clearTimeout(timer);
+    const h = L.hits[a];
+    if (h.exact && h.source === "branch" && typeof h.ageMs === "number" && h.ageMs < CACHE_FRESH_MS) session.unchanged.add(a);
   }
+  const shared = got.includes("home") && L.hits.home.source === "production";
+  const from = !shared ? "this branch" : session.project ? "the production branch and this branch" : "the production branch";
+  log(
+    `[oxypages] Build cache: restored ${mb(got.reduce((n, a) => n + L.hits[a].bytes, 0))} from ${from}${got.every((a) => L.hits[a].exact) ? "" : " (an earlier lockfile)"}${shared && !session.project ? ", package caches only" : ""} in ${ms(Date.now() - t0)}${moved || session.project ? "" : " - nothing in it applied"}.`,
+  );
   return session;
+}
+
+/** Downloads one archive's parts and unpacks it into `stage`. */
+async function fetchArchive(archive, hit, stage, signal) {
+  const file = `${stage}.tgz`;
+  try {
+    for (let i = 0; i < hit.parts; i++) {
+      const res = await cacheFetch(`${CHANNEL}/cache/${archive}/part/${i}`, { method: "GET" }, signal);
+      if (!res.ok || !res.body) throw new Error(`part ${i} answered ${res.status}`);
+      await pipeline(Readable.fromWeb(res.body), createWriteStream(file, { flags: i === 0 ? "w" : "a" }));
+    }
+    const size = (await stat(file)).size;
+    if (size !== hit.bytes) throw new Error(`got ${mb(size)} of ${mb(hit.bytes)}`);
+    await mkdir(stage);
+    const x = await quiet("tar", ["-xzf", file, "-C", stage, "--no-same-owner", "--no-same-permissions"]);
+    if (x.code !== 0) throw new Error(`could not unpack it (${x.err.split("\n").pop()})`);
+  } finally {
+    await rm(file, { force: true });
+  }
 }
 
 /** After install: the framework caches. */
 async function cacheRestoreProject(session, projectDir) {
-  if (!session?.stage) return;
-  if (session.projectToo) {
-    // Caches saved before 19 Dec 2026 still hold it.
-    for (const rel of PROJECT_CACHE_EXCLUDES) await rm(path.join(session.stage, "project", rel), { recursive: true, force: true }).catch(() => {});
-    await moveIn(path.join(session.stage, "project"), projectDir, PROJECT_CACHE_PATHS);
-  }
-  await rm(path.dirname(session.stage), { recursive: true, force: true }).catch(() => {});
-  session.stage = null;
+  if (!session?.work) return;
+  if (session.project) await moveIn(path.join(session.work, "project", "project"), projectDir, PROJECT_CACHE_PATHS);
+  await rm(session.work, { recursive: true, force: true }).catch(() => {});
+  session.work = null;
 }
 
-/** Pack + upload + commit. Resolves when done; never throws. */
+/** Pack + upload + commit, both archives. Resolves when done; never throws. */
 async function cacheSave(session, { projectDir, home, budgetMs }) {
   if (!session?.save) return;
-  if (session.unchanged) {
+  if (session.unchanged.size === CACHE_ARCHIVES.length) {
     log("[oxypages] Build cache: unchanged (same lockfile, saved less than a day ago) - not saved again.");
     return;
   }
@@ -467,48 +496,65 @@ async function cacheSave(session, { projectDir, home, budgetMs }) {
     await mkdir(pack);
     await symlink(home, path.join(pack, "home"));
     await symlink(projectDir, path.join(pack, "project"));
-    const members = [];
-    for (const rel of HOME_CACHE_PATHS) if (await dirIsReal(path.join(home, rel))) members.push(`home/${rel}`);
-    for (const rel of PROJECT_CACHE_PATHS) if (await dirIsReal(path.join(projectDir, rel))) members.push(`project/${rel}`);
-    if (members.length === 0) {
+    const roots = { home: [home, HOME_CACHE_PATHS], project: [projectDir, PROJECT_CACHE_PATHS] };
+    const packed = (
+      await Promise.all(
+        CACHE_ARCHIVES.filter((a) => !session.unchanged.has(a)).map(async (a) => {
+          const [root, rels] = roots[a];
+          const members = [];
+          for (const rel of rels) if (await dirIsReal(path.join(root, rel))) members.push(`${a}/${rel}`);
+          if (!members.length) return null;
+          const file = path.join(work, `${a}.tgz`);
+          // GNU tar (the container's) exits 1 for "file changed as we read it" -
+          // the archive is still complete enough for a cache. 2 is a real failure.
+          const c = await quiet("tar", ["-czf", file, ...PROJECT_CACHE_EXCLUDES.map((rel) => `--exclude=project/${rel}`), "-C", pack, ...members]);
+          if (c.code > 1) throw new Error(`could not pack it (${c.err.split("\n").pop()})`);
+          return { archive: a, file, bytes: (await stat(file)).size };
+        }),
+      )
+    ).filter(Boolean);
+    if (!packed.length) {
       log("[oxypages] Build cache: nothing to save.");
       return;
     }
-    const archive = path.join(work, "cache.tgz");
-    // GNU tar (the container's) exits 1 for "file changed as we read it" -
-    // the archive is still complete enough for a cache. 2 is a real failure.
-    const c = await quiet("tar", ["-czf", archive, ...PROJECT_CACHE_EXCLUDES.map((rel) => `--exclude=project/${rel}`), "-C", pack, ...members]);
-    if (c.code > 1) throw new Error(`could not pack it (${c.err.split("\n").pop()})`);
-    const bytes = (await stat(archive)).size;
-    if (bytes > session.maxBytes) {
-      log(`[oxypages] Build cache: not saved - ${mb(bytes)} is over the ${mb(session.maxBytes)} limit.`);
-      return;
+    // The limit is for both together; the package stores go first.
+    let saved = 0;
+    for (const p of packed) {
+      if (saved + p.bytes > session.maxBytes) {
+        log(`[oxypages] Build cache: ${CACHE_WORDS[p.archive]} not saved - ${mb(saved + p.bytes)} is over the ${mb(session.maxBytes)} limit.`);
+        continue;
+      }
+      await uploadArchive(p, ac.signal);
+      saved += p.bytes;
     }
-    const begin = await channel("cache/begin", { bytes });
-    if (begin.status !== 200 || !begin.json?.ok) throw new Error(begin.json?.error ?? `begin answered ${begin.status}`);
-    const sizes = begin.json.parts;
-    const fh = await open(archive, "r");
-    try {
-      let offset = 0;
-      const offsets = sizes.map((n) => ((offset += n), offset - n));
-      await mapLimit(sizes, 2, async (size, i) => {
-        const buf = Buffer.alloc(size);
-        await fh.read(buf, 0, size, offsets[i]);
-        const res = await cacheFetch(`${CHANNEL}/cache/part/${i}`, { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: buf }, ac.signal);
-        if (!res.ok) throw new Error(`part ${i} answered ${res.status}`);
-      });
-    } finally {
-      await fh.close();
-    }
-    const commit = await channel("cache/commit", {});
-    if (commit.status !== 200 || !commit.json?.ok) throw new Error(commit.json?.error ?? `commit answered ${commit.status}`);
-    log(`[oxypages] Build cache: saved ${mb(bytes)} in ${ms(Date.now() - t0)}.`);
+    if (saved) log(`[oxypages] Build cache: saved ${mb(saved)} in ${ms(Date.now() - t0)}.`);
   } catch (e) {
     log(`[oxypages] Build cache: not saved (${ac.signal.aborted ? "took too long" : e.message}).`);
   } finally {
     clearTimeout(timer);
     await rm(work, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+async function uploadArchive({ archive, file, bytes }, signal) {
+  const begin = await channel("cache/begin", { archive, bytes });
+  if (begin.status !== 200 || !begin.json?.ok) throw new Error(begin.json?.error ?? `begin answered ${begin.status}`);
+  const sizes = begin.json.parts;
+  const fh = await open(file, "r");
+  try {
+    let offset = 0;
+    const offsets = sizes.map((n) => ((offset += n), offset - n));
+    await mapLimit(sizes, 2, async (size, i) => {
+      const buf = Buffer.alloc(size);
+      await fh.read(buf, 0, size, offsets[i]);
+      const res = await cacheFetch(`${CHANNEL}/cache/${archive}/part/${i}`, { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: buf }, signal);
+      if (!res.ok) throw new Error(`part ${i} answered ${res.status}`);
+    });
+  } finally {
+    await fh.close();
+  }
+  const commit = await channel("cache/commit", { archive });
+  if (commit.status !== 200 || !commit.json?.ok) throw new Error(commit.json?.error ?? `commit answered ${commit.status}`);
 }
 
 async function hashFile(file) {
@@ -922,7 +968,7 @@ async function main() {
   // 3. build cache restore + install ----------------------------------------------------
   const home = env.HOME;
   const cache = USE_CHANNEL
-    ? await cacheRestore({ projectDir, repoDir, home, nodeMajor: picked.major, environment: job.environment, budgetMs: Math.min(5 * 60_000, Math.max(30_000, left() / 5)) })
+    ? await cacheRestore({ projectDir, repoDir, home, nodeMajor: picked.major, budgetMs: Math.min(5 * 60_000, Math.max(30_000, left() / 5)) })
     : null;
   // A plain HTML repo has no package.json: nothing to install (npm install would fail with ENOENT).
   const customInstall = (job.preset.installCommand || "").trim();
