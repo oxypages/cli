@@ -16,15 +16,15 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       # No registry-url above on purpose: it writes an .npmrc with a dummy
       # NODE_AUTH_TOKEN, and npm then sends that token instead of using OIDC
       # (first run 2026-12-01 failed with a 404 that way).
       # Trusted Publishing needs npm 11.5.1 or later.
-      - run: npm install -g npm@latest
+      - run: npm install -g --ignore-scripts npm@12.2.3
       - name: Tag matches package.json
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - run: npm test
