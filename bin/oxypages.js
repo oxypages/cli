@@ -440,9 +440,11 @@ async function cronCommand(positionals, o) {
       ui.log(`  ${j.scheduleWords} ${dim(`(${j.schedule}, ${j.timeZone})`)}${j.nextRuns?.[0] ? `  next ${when(j.nextRuns[0])}` : ""}`);
       ui.log(`  ${j.last ? `last: ${runWords({ outcome: j.last.outcome, status: j.last.status, durationMs: j.last.durationMs, error: j.last.error })}  ${dim(when(j.last.at))}` : dim("not run yet")}`);
       if (j.state === "off_failures") ui.log(red(`  Failed ${j.consecutiveFailures} times in a row. Fix it, try  oxypages cron run, then  oxypages cron resume.`));
+      if (j.state === "paused" && j.planHold?.message) ui.log(yellow(`  ${j.planHold.message}`));
     }
     const line = limitsLine(list);
     if (line) ui.log(dim(line));
+    if (list.accountLimit?.notice) ui.log(yellow(list.accountLimit.notice));
     return;
   }
 

@@ -135,5 +135,13 @@ test("words: runs, limits line, title", () => {
   assert.equal(runWords({ outcome: "ok", status: 200, durationMs: 312 }), "Succeeded 200 in 312 ms");
   assert.equal(runWords({ outcome: "timeout", status: null, durationMs: 30000, error: "No answer within 30 seconds." }), "Timed Out in 30000 ms: No answer within 30 seconds.");
   assert.equal(limitsLine({ jobs: [{}], limits: { jobs: 3, tier: "free", everyWords: "every hour" }, usage: { runsThisMonth: 1 } }), "1 of 3 cron jobs on your Free Functions plan, at most every hour. 1 run this month.");
+  assert.equal(
+    limitsLine({ jobs: [{}], limits: { jobs: 3, tier: "free", everyWords: "every hour", runsMonth: 3000 }, usage: { runsThisMonth: 7 }, accountLimit: { runsMonth: 3000, used: 1200 } }),
+    "1 of 3 cron jobs on your Free Functions plan, at most every hour. 1,200 of 3,000 runs this month.",
+  );
+  assert.equal(
+    limitsLine({ jobs: [], limits: { jobs: 3, tier: "free", everyWords: "every hour", runsMonth: 3000 }, usage: { runsThisMonth: 7 }, accountLimit: { runsMonth: 3000, used: null } }),
+    "0 of 3 cron jobs on your Free Functions plan, at most every hour. 7 of 3,000 runs this month.",
+  );
   assert.equal(titleFromUrl("https://example.com/"), "example.com");
 });

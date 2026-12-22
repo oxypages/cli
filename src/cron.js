@@ -227,6 +227,14 @@ export function limitsLine(list) {
   const l = list?.limits;
   if (!l) return "";
   const n = list.jobs?.length ?? 0;
-  const runs = list.usage?.runsThisMonth;
-  return `${n} of ${l.jobs} cron jobs on your ${cap(l.tier)} Functions plan, at most ${l.everyWords}.${typeof runs === "number" ? ` ${runs.toLocaleString("en-US")} ${runs === 1 ? "run" : "runs"} this month.` : ""}`;
+  const month = list.accountLimit;
+  const runs = typeof month?.used === "number" ? month.used : list.usage?.runsThisMonth;
+  const of = typeof (month?.runsMonth ?? l.runsMonth) === "number" ? (month?.runsMonth ?? l.runsMonth) : null;
+  const runsText =
+    typeof runs === "number"
+      ? of !== null
+        ? ` ${runs.toLocaleString("en-US")} of ${of.toLocaleString("en-US")} runs this month.`
+        : ` ${runs.toLocaleString("en-US")} ${runs === 1 ? "run" : "runs"} this month.`
+      : "";
+  return `${n} of ${l.jobs} cron jobs on your ${cap(l.tier)} Functions plan, at most ${l.everyWords}.${runsText}`;
 }
